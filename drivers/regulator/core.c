@@ -2257,20 +2257,22 @@ EXPORT_SYMBOL_GPL(regulator_is_enabled);
  */
 int regulator_can_change_voltage(struct regulator *regulator)
 {
-	struct regulator_dev	*rdev = regulator->rdev;
+	struct regulator_dev *rdev = regulator->rdev;
+	const struct regulation_constraints *constraints = rdev->constraints;
 
-	if (rdev->constraints &&
-	    (rdev->constraints->valid_ops_mask & REGULATOR_CHANGE_VOLTAGE)) {
-		if (rdev->desc->n_voltages - rdev->desc->linear_min_sel > 1)
-			return 1;
+	if (!constraints ||
+	    !(constraints->valid_ops_mask & REGULATOR_CHANGE_VOLTAGE))
+		return 0;
 
-		if (rdev->desc->continuous_voltage_range &&
-		    rdev->constraints->min_uV && rdev->constraints->max_uV &&
-		    rdev->constraints->min_uV != rdev->constraints->max_uV)
-			return 1;
-	}
+	/* The board can restrict an adjustable regulator to one voltage. */
+	if (constraints->min_uV && constraints->min_uV == constraints->max_uV)
+		return 0;
 
-	return 0;
+	if (rdev->desc->n_voltages - rdev->desc->linear_min_sel > 1)
+		return 1;
+
+	return rdev->desc->continuous_voltage_range &&
+	       constraints->min_uV && constraints->max_uV;
 }
 EXPORT_SYMBOL_GPL(regulator_can_change_voltage);
 
