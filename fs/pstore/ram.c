@@ -564,8 +564,15 @@ static int ramoops_probe(struct platform_device *pdev)
 
 	dev_set_drvdata(dev, pdata);
 
-	if (pdev->dev.of_node)
+	if (pdev->dev.of_node) {
 		ramoops_of_init(pdev);
+	} else {
+		const struct ramoops_platform_data *platform_data;
+
+		platform_data = dev_get_platdata(dev);
+		if (platform_data)
+			*pdata = *platform_data;
+	}
 
 	/* Only a single ramoops area allowed at a time, so fail extra
 	 * probes.
