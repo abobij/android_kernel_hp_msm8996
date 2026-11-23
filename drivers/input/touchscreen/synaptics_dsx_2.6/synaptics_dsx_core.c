@@ -3430,7 +3430,7 @@ static int synaptics_rmi4_configure_reg(struct synaptics_rmi4_data *rmi4_data,
 		goto hw_shutdown;
 
 	if (rmi4_data->pwr_reg) {
-		if (regulator_count_voltages(rmi4_data->pwr_reg) > 0) {
+		if (regulator_can_change_voltage(rmi4_data->pwr_reg)) {
 			retval = regulator_set_voltage(rmi4_data->pwr_reg,
 				PWR_VTG_MIN_UV, PWR_VTG_MAX_UV);
 			if (retval) {
@@ -3443,7 +3443,7 @@ static int synaptics_rmi4_configure_reg(struct synaptics_rmi4_data *rmi4_data,
 	}
 
 	if (rmi4_data->bus_reg) {
-		if (regulator_count_voltages(rmi4_data->bus_reg) > 0) {
+		if (regulator_can_change_voltage(rmi4_data->bus_reg)) {
 			retval = regulator_set_voltage(rmi4_data->bus_reg,
 				I2C_VTG_MIN_UV, I2C_VTG_MAX_UV);
 			if (retval) {
@@ -3459,17 +3459,17 @@ static int synaptics_rmi4_configure_reg(struct synaptics_rmi4_data *rmi4_data,
 
 err_set_vtg_bus:
 	if (rmi4_data->pwr_reg &&
-		regulator_count_voltages(rmi4_data->pwr_reg) > 0)
+		regulator_can_change_voltage(rmi4_data->pwr_reg))
 		regulator_set_voltage(rmi4_data->pwr_reg, 0, PWR_VTG_MAX_UV);
 err_set_vtg_pwr:
 	return retval;
 
 hw_shutdown:
 	if (rmi4_data->pwr_reg &&
-		regulator_count_voltages(rmi4_data->pwr_reg) > 0)
+		regulator_can_change_voltage(rmi4_data->pwr_reg))
 		regulator_set_voltage(rmi4_data->pwr_reg, 0, PWR_VTG_MAX_UV);
 	if (rmi4_data->bus_reg &&
-		regulator_count_voltages(rmi4_data->bus_reg) > 0)
+		regulator_can_change_voltage(rmi4_data->bus_reg))
 		regulator_set_voltage(rmi4_data->bus_reg, 0, I2C_VTG_MAX_UV);
 
 	return 0;
