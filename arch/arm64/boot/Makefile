@@ -18,12 +18,16 @@ include $(srctree)/arch/arm64/boot/dts/qcom/Makefile
 
 targets := Image Image.gz
 
+ifneq ($(strip $(ARM64_APPENDED_DTB_BUNDLE)),)
+DTB_OBJS := $(ARM64_APPENDED_DTB_BUNDLE)
+else
 DTB_NAMES := $(subst $\",,$(CONFIG_BUILD_ARM64_APPENDED_DTB_IMAGE_NAMES))
 ifneq ($(DTB_NAMES),)
 DTB_LIST := $(addsuffix .dtb,$(DTB_NAMES))
 DTB_OBJS := $(addprefix $(obj)/dts/,$(DTB_LIST))
 else
 DTB_OBJS := $(shell find $(obj)/dts/ -name \*.dtb)
+endif
 endif
 
 $(obj)/Image: vmlinux FORCE
