@@ -89,16 +89,16 @@ static int parse_dt(struct device *dev, struct synaptics_dsx_board_data *bdata)
 			"synaptics,do-not-disable-regulators");
 
 	retval = of_property_read_string(np, "synaptics,pwr-reg-name", &name);
-	if (retval < 0)
-		bdata->pwr_reg_name = NULL;
-	else
+	if (!retval)
 		bdata->pwr_reg_name = name;
+	else if (of_find_property(np, "vdd-supply", NULL))
+		bdata->pwr_reg_name = "vdd";
 
 	retval = of_property_read_string(np, "synaptics,bus-reg-name", &name);
-	if (retval < 0)
-		bdata->bus_reg_name = NULL;
-	else
+	if (!retval)
 		bdata->bus_reg_name = name;
+	else if (of_find_property(np, "avdd-supply", NULL))
+		bdata->bus_reg_name = "avdd";
 
 	prop = of_find_property(np, "synaptics,power-gpio", NULL);
 	if (prop && prop->length) {
@@ -169,8 +169,11 @@ static int parse_dt(struct device *dev, struct synaptics_dsx_board_data *bdata)
 		} else {
 			bdata->reset_delay_ms = value;
 		}
-	} else {
-		bdata->reset_delay_ms = 0;
+	} else if (of_property_read_bool(np, "synaptics,disable-gpios") &&
+		   of_find_property(np, "vdd-supply", NULL) &&
+		   of_find_property(np, "avdd-supply", NULL)) {
+		/* Legacy panel-integrated controllers need time after a reset. */
+		bdata->reset_delay_ms = 200;
 	}
 
 	prop = of_find_property(np, "synaptics,max-y-for-2d", NULL);
