@@ -2430,6 +2430,11 @@ static int a5xx_rb_start(struct adreno_device *adreno_dev,
 	int ret;
 
 	addr = SCRATCH_RPTR_GPU_ADDR(device, rb->id);
+	if (adreno_is_a530(adreno_dev))
+		dev_info(device->dev,
+			"A530 CP startup: rb=%u rptr shadow=0x%llx ringbuffer=0x%llx scratch priv=0x%x\n",
+			rb->id, addr, rb->buffer_desc.gpuaddr,
+			device->scratch.priv);
 
 	adreno_writereg64(adreno_dev, ADRENO_REG_CP_RB_RPTR_ADDR_LO,
 			ADRENO_REG_CP_RB_RPTR_ADDR_HI, addr);

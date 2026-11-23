@@ -17,6 +17,7 @@
 #include <linux/genalloc.h>
 #include <linux/slab.h>
 #include <linux/iommu.h>
+#include <linux/kmsg_dump.h>
 #include <linux/msm_kgsl.h>
 #include <linux/ratelimit.h>
 #include <linux/of_platform.h>
@@ -859,6 +860,15 @@ static int kgsl_iommu_fault_handler(struct iommu_domain *domain,
 			"context=%s ctx_type=%s TTBR0=0x%llx CIDR=0x%x (%s %s fault)\n",
 			ctx->name, api_str, ptbase, contextidr,
 			write ? "write" : "read", fault_type);
+
+		/* Keep the startup fault in a ramoops record after log rotation. */
+		if (adreno_is_a530(adreno_dev) && !context && write &&
+		    ADDR_IN_GLOBAL(mmu, addr)) {
+			dev_err(device->dev,
+				"A530 startup fault: va=0x%lx scratch=0x%llx priv=0x%x\n",
+				addr, device->scratch.gpuaddr, device->scratch.priv);
+			kmsg_dump(KMSG_DUMP_OOPS);
+		}
 
 		/* Don't print the debug if this is a permissions fault */
 		if (!(flags & IOMMU_FAULT_PERMISSION)) {
