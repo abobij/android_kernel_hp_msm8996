@@ -1426,6 +1426,16 @@ void adreno_readreg64(struct adreno_device *adreno_dev,
 void adreno_writereg64(struct adreno_device *adreno_dev,
 		enum adreno_regs lo, enum adreno_regs hi, uint64_t val);
 
+static inline bool adreno_uses_rptr_mmio(struct adreno_device *adreno_dev)
+{
+	/*
+	 * Keep the A530 scratch page privileged. In single-ring mode the
+	 * hardware read pointer is sufficient, so skip shadow writes.
+	 */
+	return adreno_is_a3xx(adreno_dev) ||
+		(adreno_is_a530(adreno_dev) && adreno_dev->num_ringbuffers == 1);
+}
+
 unsigned int adreno_get_rptr(struct adreno_ringbuffer *rb);
 
 static inline bool adreno_rb_empty(struct adreno_ringbuffer *rb)
