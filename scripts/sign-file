@@ -10,12 +10,10 @@ my $USAGE =
 use strict;
 use FileHandle;
 use IPC::Open2;
-use Getopt::Std;
+use Getopt::Long qw(:config bundling no_auto_abbrev no_ignore_case require_order);
 
-my %opts;
-getopts('vs:', \%opts) or die $USAGE;
-my $verbose = $opts{'v'};
-my $signature_file = $opts{'s'};
+my ($verbose, $signature_file);
+GetOptions('v' => \$verbose, 's=s' => \$signature_file) or die $USAGE;
 
 die $USAGE if ($#ARGV > 4);
 die $USAGE if (!$signature_file && $#ARGV < 3 || $signature_file && $#ARGV < 2);
