@@ -59,6 +59,12 @@ config WLAN_OFFLOAD_PACKETS
 	bool "Enable offload packets feature"
 	default n
 
+config QCACLD_WLAN_MBSSID
+	bool "Enable per-interface SoftAP contexts"
+	default n
+	help
+	  Enable separate SoftAP contexts for AP and P2P operation.
+
 config QCA_WIFI_AUTOMOTIVE_CONC
 	bool "Enable 3 port concurrency feature"
 	default n
