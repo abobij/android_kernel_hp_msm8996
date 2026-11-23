@@ -171,7 +171,7 @@ int adreno_ringbuffer_submit_spin(struct adreno_ringbuffer *rb,
 	struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
 	unsigned int *cmds;
 
-	if (adreno_is_a3xx(adreno_dev))
+	if (adreno_uses_rptr_mmio(adreno_dev))
 		return adreno_ringbuffer_submit_spin_nosync(rb, time, timeout);
 
 	cmds = adreno_ringbuffer_allocspace(rb, 3);
@@ -711,7 +711,7 @@ adreno_ringbuffer_addcmds(struct adreno_ringbuffer *rb,
 				adreno_is_preemption_enabled(adreno_dev))
 		ringcmds += gpudev->preemption_post_ibsubmit(adreno_dev,
 			ringcmds);
-	else if (!adreno_is_a3xx(adreno_dev)) {
+	else if (!adreno_uses_rptr_mmio(adreno_dev)) {
 		*ringcmds++ = cp_packet(adreno_dev, CP_WHERE_AM_I, 2);
 		ringcmds += cp_gpuaddr(adreno_dev, ringcmds,
 				SCRATCH_RPTR_GPU_ADDR(device, rb->id));

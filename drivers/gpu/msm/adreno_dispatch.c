@@ -306,12 +306,8 @@ static void _retire_marker(struct kgsl_cmdbatch *cmdbatch)
 	/* Retire pending GPU events for the object */
 	kgsl_process_event_group(device, &context->events);
 
-	/*
-	 * For A3xx we still get the rptr from the CP_RB_RPTR instead of
-	 * rptr scratch out address. At this point GPU clocks turned off.
-	 * So avoid reading GPU register directly for A3xx.
-	 */
-	if (adreno_is_a3xx(adreno_dev))
+	/* Retirement can run with GPU clocks off. Use zero for MMIO pointers. */
+	if (adreno_uses_rptr_mmio(adreno_dev))
 		trace_adreno_cmdbatch_retired(cmdbatch, -1, 0, 0, drawctxt->rb,
 				0);
 	else
@@ -1990,12 +1986,8 @@ static void retire_cmdbatch(struct adreno_device *adreno_dev,
 	if (test_bit(CMDBATCH_FLAG_PROFILE, &cmdbatch->priv))
 		cmdbatch_profile_ticks(adreno_dev, cmdbatch, &start, &end);
 
-	/*
-	 * For A3xx we still get the rptr from the CP_RB_RPTR instead of
-	 * rptr scratch out address. At this point GPU clocks turned off.
-	 * So avoid reading GPU register directly for A3xx.
-	 */
-	if (adreno_is_a3xx(adreno_dev))
+	/* Retirement can run with GPU clocks off. Use zero for MMIO pointers. */
+	if (adreno_uses_rptr_mmio(adreno_dev))
 		trace_adreno_cmdbatch_retired(cmdbatch,
 				(int) dispatcher->inflight, start, end,
 				ADRENO_CMDBATCH_RB(cmdbatch), 0);
