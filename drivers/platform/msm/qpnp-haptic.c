@@ -2648,18 +2648,59 @@ static int qpnp_hap_parse_dt(struct qpnp_hap *hap)
 	return 0;
 }
 
+/*
+ * Legacy PMI8994 trees omit the haptic's revision phandle. The revision
+ * peripheral is on the primary SPMI SID and the haptic on its paired SID.
+ */
+static struct device_node *qpnp_hap_find_pmi8994_revid(struct device_node *np)
+{
+	struct device_node *slave, *bus, *primary, *revid = NULL;
+	u32 sid, primary_sid;
+
+	slave = of_get_parent(np);
+	if (!slave)
+		return NULL;
+
+	if (of_node_cmp(slave->name, "qcom,pmi8994") ||
+	    of_property_read_u32(slave, "reg", &sid) || !(sid & 1))
+		goto put_slave;
+
+	bus = of_get_parent(slave);
+	for_each_available_child_of_node(bus, primary) {
+		if (of_node_cmp(primary->name, slave->name) ||
+		    of_property_read_u32(primary, "reg", &primary_sid) ||
+		    primary_sid != sid - 1)
+			continue;
+
+		for_each_available_child_of_node(primary, revid) {
+			if (of_device_is_compatible(revid, "qcom,qpnp-revid"))
+				break;
+		}
+		of_node_put(primary);
+		break;
+	}
+	of_node_put(bus);
+
+put_slave:
+	of_node_put(slave);
+	return revid;
+}
+
 static int qpnp_hap_get_pmic_revid(struct qpnp_hap *hap)
 {
 	struct pmic_revid_data *pmic_rev_id;
+	struct device_node *np = hap->spmi->dev.of_node;
 	struct device_node *revid_dev_node;
 
-	revid_dev_node = of_parse_phandle(hap->spmi->dev.of_node,
-					"qcom,pmic-revid", 0);
+	revid_dev_node = of_parse_phandle(np, "qcom,pmic-revid", 0);
+	if (!revid_dev_node && !of_find_property(np, "qcom,pmic-revid", NULL))
+		revid_dev_node = qpnp_hap_find_pmi8994_revid(np);
 	if (!revid_dev_node) {
 		pr_err("Missing qcom,pmic-revid property - driver failed\n");
 		return -EINVAL;
 	}
 	pmic_rev_id = get_revid_data(revid_dev_node);
+	of_node_put(revid_dev_node);
 	if (IS_ERR_OR_NULL(pmic_rev_id)) {
 		pr_err("Unable to get pmic_revid rc=%ld\n",
 						PTR_ERR(pmic_rev_id));
