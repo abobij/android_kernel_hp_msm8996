@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012-2019 The Linux Foundation. All rights reserved.
+ * Copyright (c) 2012-2016 The Linux Foundation. All rights reserved.
  *
  * Previously licensed under the ISC license by Qualcomm Atheros, Inc.
  *
@@ -110,9 +110,6 @@ ol_tx_queue_vdev_flush(struct ol_txrx_pdev_t *pdev, struct ol_txrx_vdev_t *vdev)
     /* flush bundling queue */
     ol_tx_hl_queue_flush_all(vdev);
 
-    /* flush del_ack queue */
-    ol_tx_hl_del_ack_queue_flush_all(vdev);
-
     /* flush VDEV TX queues */
     for (i = 0; i < OL_TX_VDEV_NUM_QUEUES; i++) {
         txq = &vdev->txqs[i];
@@ -157,13 +154,13 @@ ol_tx_queue_vdev_flush(struct ol_txrx_pdev_t *pdev, struct ol_txrx_vdev_t *vdev)
                 }
             }
             TXRX_PRINT(TXRX_PRINT_LEVEL_ERR,
-                      "%s: Delete Peer %pK\n", __func__, peer);
+                      "%s: Delete Peer %p\n", __func__, peer);
             ol_txrx_peer_unref_delete(peers[i]);
         }
     } while (peer_count >= PEER_ARRAY_COUNT);
 }
 
-void
+static inline void
 ol_tx_queue_flush(struct ol_txrx_pdev_t *pdev)
 {
     struct ol_txrx_vdev_t *vdev;
@@ -637,103 +634,6 @@ ol_txrx_pdev_pause_other_vdev(ol_txrx_pdev_handle pdev, u_int32_t reason, u_int3
 	}
 }
 
-void
-ol_txrx_vdev_unpause_txq(ol_txrx_vdev_handle vdev, u_int32_t reason)
-{
-	struct ol_tx_sched_notify_ctx_t notify_ctx;
-	struct ol_tx_frms_queue_t *txq;
-	struct ol_txrx_pdev_t *pdev = vdev->pdev;
-	u_int8_t i;
-
-	adf_os_spin_lock_bh(&pdev->tx_queue_spinlock);
-	if (pdev->cfg.is_high_latency && (vdev->hl_paused_reason & reason)) {
-		vdev->hl_paused_reason &= ~reason;
-		for (i = 0; i < OL_TX_VDEV_NUM_QUEUES; i++) {
-			txq = &vdev->txqs[i];
-			/*
-			 * Don't actually unpause the tx queue until all pause
-			 * requests have been removed.
-			 */
-			TXRX_ASSERT2(txq->paused_count.total > 0);
-			/* return, if not already paused */
-			if (txq->paused_count.total == 0)
-				continue;
-			if (--txq->paused_count.total == 0) {
-				notify_ctx.event = OL_TX_UNPAUSE_QUEUE;
-				notify_ctx.txq = txq;
-				notify_ctx.info.ext_tid = OL_TX_NUM_TIDS + i;
-				ol_tx_sched_notify(pdev, &notify_ctx);
-				if (txq->frms == 0) {
-					txq->flag = ol_tx_queue_empty;
-				} else {
-					txq->flag = ol_tx_queue_active;
-					/*
-					 * Now that the are new tx frames
-					 * available to download, invoke the
-					 * scheduling function, to see if it
-					 * wants to download the new frames.
-					 * Since the queue lock is currently
-					 * held, and since scheduler function
-					 * takes the lock, temporarily release
-					 * the lock.
-					 */
-					adf_os_spin_unlock_bh(
-						&pdev->tx_queue_spinlock);
-					ol_tx_sched(pdev);
-					adf_os_spin_lock_bh(
-						&pdev->tx_queue_spinlock);
-				}
-			}
-		}
-	}
-	adf_os_spin_unlock_bh(&pdev->tx_queue_spinlock);
-}
-
-void
-ol_txrx_pdev_unpause_vdev_txq(ol_txrx_pdev_handle pdev, u_int32_t reason)
-{
-	struct ol_txrx_vdev_t *vdev = NULL, *tmp;
-
-	TAILQ_FOREACH_SAFE(vdev, &pdev->vdev_list, vdev_list_elem, tmp) {
-		ol_txrx_vdev_unpause_txq(vdev, reason);
-	}
-}
-
-void
-ol_txrx_vdev_pause_txq(ol_txrx_vdev_handle vdev, u_int32_t reason)
-{
-	struct ol_tx_sched_notify_ctx_t notify_ctx;
-	struct ol_tx_frms_queue_t *txq;
-	u_int8_t i;
-
-	adf_os_spin_lock_bh(&vdev->pdev->tx_queue_spinlock);
-	if (vdev->pdev->cfg.is_high_latency &&
-	    ((vdev->hl_paused_reason & reason) == 0)) {
-		vdev->hl_paused_reason |= reason;
-		for (i = 0; i < OL_TX_VDEV_NUM_QUEUES; i++) {
-			txq = &vdev->txqs[i];
-			if (txq->paused_count.total++ == 0) {
-				notify_ctx.event = OL_TX_PAUSE_QUEUE;
-				notify_ctx.txq = txq;
-				notify_ctx.info.ext_tid = OL_TX_NUM_TIDS + i;
-				ol_tx_sched_notify(vdev->pdev, &notify_ctx);
-				txq->flag = ol_tx_queue_paused;
-			}
-		}
-	}
-	adf_os_spin_unlock_bh(&vdev->pdev->tx_queue_spinlock);
-}
-
-void
-ol_txrx_pdev_pause_vdev_txq(ol_txrx_pdev_handle pdev, u_int32_t reason)
-{
-	struct ol_txrx_vdev_t *vdev = NULL, *tmp;
-
-	TAILQ_FOREACH_SAFE(vdev, &pdev->vdev_list, vdev_list_elem, tmp) {
-		ol_txrx_vdev_pause_txq(vdev, reason);
-	}
-}
-
 /**
  * ol_txrx_pdev_unpause_other_vdev() - Resume tx for the paused vdevs..
  * @data_pdev: the physical device being paused.
@@ -965,20 +865,11 @@ ol_txrx_bad_peer_txctl_update_threshold(struct ol_txrx_pdev_t *pdev,
 			tx_limit;
 }
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 15, 0)
-void
-ol_tx_pdev_peer_bal_timer(struct timer_list *t)
-{
-	int i;
-	struct ol_txrx_pdev_t *pdev =
-			from_timer(pdev, t, tx_peer_bal.peer_bal_timer);
-#else
 void
 ol_tx_pdev_peer_bal_timer(void *context)
 {
 	int i;
 	struct ol_txrx_pdev_t *pdev = (struct ol_txrx_pdev_t *)context;
-#endif
 
 	adf_os_spin_lock_bh(&pdev->tx_peer_bal.mutex);
 
@@ -1244,11 +1135,7 @@ ol_txrx_vdev_unpause(ol_txrx_vdev_handle vdev, u_int32_t reason)
 #endif
             if (!vdev->ll_pause.paused_reason) {
                 adf_os_spin_unlock_bh(&vdev->ll_pause.mutex);
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 15, 0)
-                ol_tx_vdev_ll_pause_queue_send(&vdev->ll_pause.timer);
-#else
                 ol_tx_vdev_ll_pause_queue_send(vdev);
-#endif
             } else {
                 adf_os_spin_unlock_bh(&vdev->ll_pause.mutex);
             }
@@ -1274,11 +1161,9 @@ ol_txrx_vdev_flush(ol_txrx_vdev_handle vdev)
         while (vdev->ll_pause.txq.head) {
             adf_nbuf_t next = adf_nbuf_next(vdev->ll_pause.txq.head);
             adf_nbuf_set_next(vdev->ll_pause.txq.head, NULL);
-            if (NBUF_MAPPED_PADDR_LO(vdev->ll_pause.txq.head) &&
-                !adf_nbuf_is_ipa_nbuf(vdev->ll_pause.txq.head))
-                adf_nbuf_unmap(vdev->pdev->osdev, vdev->ll_pause.txq.head,
-                               ADF_OS_DMA_TO_DEVICE);
-            adf_nbuf_tx_free(vdev->ll_pause.txq.head, ADF_NBUF_PKT_ERROR);
+            adf_nbuf_unmap(vdev->pdev->osdev, vdev->ll_pause.txq.head,
+                           ADF_OS_DMA_TO_DEVICE);
+            adf_nbuf_tx_free(vdev->ll_pause.txq.head, 1 /* error */);
             vdev->ll_pause.txq.head = next;
         }
         vdev->ll_pause.txq.tail = NULL;
@@ -1297,15 +1182,9 @@ u_int8_t ol_tx_pdev_is_target_empty(void)
     return 1;
 }
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 15, 0)
-void ol_tx_pdev_throttle_phase_timer(struct timer_list *t)
-{
-   struct ol_txrx_pdev_t *pdev = from_timer(pdev, t, tx_throttle.phase_timer);
-#else
 void ol_tx_pdev_throttle_phase_timer(void *context)
 {
     struct ol_txrx_pdev_t *pdev = (struct ol_txrx_pdev_t *)context;
-#endif
     int ms = 0;
     throttle_level cur_level;
     throttle_phase cur_phase;
@@ -1356,20 +1235,11 @@ void ol_tx_pdev_throttle_phase_timer(void *context)
 }
 
 #ifdef QCA_SUPPORT_TXRX_VDEV_LL_TXQ
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 15, 0)
-void ol_tx_pdev_throttle_tx_timer(struct timer_list *t)
-{
-	struct ol_txrx_pdev_t *pdev =
-			from_timer(pdev, t, tx_throttle.tx_timer);
-	ol_tx_pdev_ll_pause_queue_send_all(pdev);
-}
-#else
 void ol_tx_pdev_throttle_tx_timer(void *context)
 {
     struct ol_txrx_pdev_t *pdev = (struct ol_txrx_pdev_t *)context;
     ol_tx_pdev_ll_pause_queue_send_all(pdev);
 }
-#endif
 #endif
 
 void ol_tx_throttle_set_level(struct ol_txrx_pdev_t *pdev, int level)
@@ -1509,7 +1379,7 @@ ol_tx_queue_log_entry_type_info(
             struct ol_tx_log_queue_state_var_sz_t *record;
 
             align_pad =
-               (*align - (uint32_t)(((unsigned long) type) + 1)) & (*align - 1);
+                (*align - ((((u_int32_t) type) + 1))) & (*align - 1);
             record = (struct ol_tx_log_queue_state_var_sz_t *)
                 (type + 1 + align_pad);
             *size += record->num_cats_active *
@@ -1814,9 +1684,6 @@ ol_tx_queue_log_display(struct ol_txrx_pdev_t *pdev)
      * don't bother.
      */
     VOS_TRACE(VOS_MODULE_ID_TXRX, VOS_TRACE_LEVEL_ERROR,
-        "Current target credit: %d",
-        adf_os_atomic_read(&pdev->target_tx_credit));
-    VOS_TRACE(VOS_MODULE_ID_TXRX, VOS_TRACE_LEVEL_ERROR,
         "Tx queue log:");
     VOS_TRACE(VOS_MODULE_ID_TXRX, VOS_TRACE_LEVEL_ERROR,
         "      : Frames  Bytes  TID  PEER");
@@ -1984,7 +1851,7 @@ ol_tx_queue_display(struct ol_tx_frms_queue_t *txq, int indent)
 
     state = (txq->flag == ol_tx_queue_active) ? "active" : "paused";
     VOS_TRACE(VOS_MODULE_ID_TXRX, VOS_TRACE_LEVEL_INFO_LOW,
-        "%*stxq %pK (%s): %d frms, %d bytes\n",
+        "%*stxq %p (%s): %d frms, %d bytes\n",
         indent, " ", txq, state, txq->frms, txq->bytes);
 }
 
@@ -1994,7 +1861,7 @@ ol_tx_queues_display(struct ol_txrx_pdev_t *pdev)
     struct ol_txrx_vdev_t *vdev;
 
     VOS_TRACE(VOS_MODULE_ID_TXRX, VOS_TRACE_LEVEL_INFO_LOW,
-        "pdev %pK tx queues:\n", pdev);
+        "pdev %p tx queues:\n", pdev);
     TAILQ_FOREACH(vdev, &pdev->vdev_list, vdev_list_elem) {
         struct ol_txrx_peer_t *peer;
         int i;
@@ -2003,7 +1870,7 @@ ol_tx_queues_display(struct ol_txrx_pdev_t *pdev)
                 continue;
             }
             VOS_TRACE(VOS_MODULE_ID_TXRX, VOS_TRACE_LEVEL_INFO_LOW,
-                "  vdev %d (%pK), txq %d\n", vdev->vdev_id, vdev, i);
+                "  vdev %d (%p), txq %d\n", vdev->vdev_id, vdev, i);
             ol_tx_queue_display(&vdev->txqs[i], 4);
         }
         TAILQ_FOREACH(peer, &vdev->peer_list, peer_list_elem) {
@@ -2012,7 +1879,7 @@ ol_tx_queues_display(struct ol_txrx_pdev_t *pdev)
                     continue;
                 }
                 VOS_TRACE(VOS_MODULE_ID_TXRX, VOS_TRACE_LEVEL_INFO_LOW,
-                    "    peer %d (%pK), txq %d\n",
+                    "    peer %d (%p), txq %d\n",
                     peer->peer_ids[0], vdev, i);
                 ol_tx_queue_display(&peer->txqs[i], 6);
             }

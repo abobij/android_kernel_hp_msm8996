@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012-2019 The Linux Foundation. All rights reserved.
+ * Copyright (c) 2012-2017 The Linux Foundation. All rights reserved.
  *
  * Previously licensed under the ISC license by Qualcomm Atheros, Inc.
  *
@@ -52,13 +52,6 @@
 #include <net/cfg80211.h>
 #include "regdomain.h"
 #include "regdomain_common.h"
-#include "vos_cnss.h"
-#include "limSession.h"
-#include "limScanResultUtils.h"
-#ifdef CLD_REGDB
-#include "regdb.h"
-#include <net/regulatory.h>
-#endif
 
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(3,9,0)) && !defined(WITH_BACKPORTS)
 #define IEEE80211_CHAN_NO_80MHZ		1<<7
@@ -69,18 +62,7 @@
 #define IEEE80211_CHAN_NO_IBSS IEEE80211_CHAN_NO_IR
 #endif
 
-static v_REGDOMAIN_t reg_domain = REGDOMAIN_COUNT;
-
-static void reg_domain_update(v_REGDOMAIN_t temp_reg_domain)
-{
-	reg_domain = temp_reg_domain;
-}
-
-static v_REGDOMAIN_t reg_domain_get(void)
-{
-	return reg_domain;
-}
-
+static v_REGDOMAIN_t temp_reg_domain = REGDOMAIN_COUNT;
 /* true if init happens thru init time driver hint */
 static v_BOOL_t init_by_driver = VOS_FALSE;
 /* true if init happens thru init time  callback from regulatory core.
@@ -92,7 +74,7 @@ static v_BOOL_t init_by_reg_core = VOS_FALSE;
  * Preprocessor Definitions and Constants
  * -------------------------------------------------------------------------*/
 #define MAX_COUNTRY_COUNT        300
-#define REG_WAIT_TIME            120
+#define REG_WAIT_TIME            50
 /*
  * This is a set of common rules used by our world regulatory domains.
  * We have 12 world regulatory domains. To save space we consolidate
@@ -136,8 +118,6 @@ static v_BOOL_t init_by_reg_core = VOS_FALSE;
 #define WORLD_SKU_MASK          0x00F0
 #define WORLD_SKU_PREFIX        0x0060
 
-#define REG_SET_WAIT_MS        100
-
 /**
  * struct bonded_chan
  * @start_ch: start channel
@@ -160,8 +140,7 @@ static const struct bonded_chan bonded_chan_40mhz_array[] = {
 	{132, 136},
 	{140, 144},
 	{149, 153},
-	{157, 161},
-	{165, 169}
+	{157, 161}
 };
 
 static const struct bonded_chan bonded_chan_80mhz_array[] = {
@@ -309,7 +288,7 @@ chan_to_ht_40_index_map chan_to_ht_40_index[NUM_20MHZ_RF_CHANNELS] =
 static CountryInfoTable_t countryInfoTable =
 {
     /* the first entry in the table is always the world domain */
-    142,
+    138,
     {
       {REGDOMAIN_WORLD, {'0', '0'}}, // WORLD DOMAIN
       {REGDOMAIN_FCC, {'A', 'D'}}, // ANDORRA
@@ -348,7 +327,6 @@ static CountryInfoTable_t countryInfoTable =
       {REGDOMAIN_ETSI, {'C', 'Z'}}, //CZECH REPUBLIC
       {REGDOMAIN_ETSI, {'D', 'E'}}, //GERMANY
       {REGDOMAIN_ETSI, {'D', 'K'}}, //DENMARK
-      {REGDOMAIN_FCC, {'D', 'M'}}, //DOMINICA
       {REGDOMAIN_FCC, {'D', 'O'}}, //DOMINICAN REPUBLIC
       {REGDOMAIN_ETSI, {'D', 'Z'}}, //ALGERIA
       {REGDOMAIN_ETSI, {'E', 'C'}}, //ECUADOR
@@ -392,7 +370,6 @@ static CountryInfoTable_t countryInfoTable =
       {REGDOMAIN_ETSI, {'M', 'A'}}, //MOROCCO
       {REGDOMAIN_ETSI, {'M', 'C'}}, //MONACO
       {REGDOMAIN_ETSI, {'M', 'K'}}, //MACEDONIA, THE FORMER YUGOSLAV REPUBLIC OF
-      {REGDOMAIN_ETSI, {'M', 'M'}}, //MYANMAR
       {REGDOMAIN_FCC, {'M','N'}}, //MONGOLIA
       {REGDOMAIN_FCC, {'M', 'O'}}, //MACAO
       {REGDOMAIN_FCC, {'M', 'P'}}, //NORTHERN MARIANA ISLANDS
@@ -402,7 +379,6 @@ static CountryInfoTable_t countryInfoTable =
       {REGDOMAIN_ETSI, {'M', 'W'}}, //MALAWI
       {REGDOMAIN_FCC, {'M', 'X'}}, //MEXICO
       {REGDOMAIN_ETSI, {'M', 'Y'}}, //MALAYSIA
-      {REGDOMAIN_ETSI, {'N', 'A'}}, //NAMIBIA
       {REGDOMAIN_ETSI, {'N', 'G'}}, //NIGERIA
       {REGDOMAIN_FCC, {'N', 'I'}}, //NICARAGUA
       {REGDOMAIN_ETSI, {'N', 'L'}}, //NETHERLANDS
@@ -456,49 +432,6 @@ static CountryInfoTable_t countryInfoTable =
     }
 };
 
-/*
- *  ETSI is updating EN 301 893, which specifies 5 GHz channel access
- *  in Europe
- */
-static const v_COUNTRYCODE_t etsi_europe_country[] = {
-	{'A','T'},
-	{'B','E'},
-	{'B','G'},
-	{'C','Z'},
-	{'D','K'},
-	{'E','E'},
-	{'F','R'},
-
-	{'D','E'},
-	{'I','S'},
-	{'I','E'},
-	{'I','T'},
-	{'E','L'},
-	{'E','S'},
-	{'C','Y'},
-
-	{'L','V'},
-	{'L','I'},
-	{'L','T'},
-	{'L','U'},
-	{'H','U'},
-	{'M','T'},
-	{'N','L'},
-
-	{'N','O'},
-	{'P','L'},
-	{'P','T'},
-	{'R','O'},
-	{'S','I'},
-	{'S','K'},
-	{'T','R'},
-
-	{'F','I'},
-	{'S','E'},
-	{'C','H'},
-	{'U','K'},
-	{'H','R'},
-};
 typedef struct nvEFSTable_s
 {
    sHalNv     halnv;
@@ -551,7 +484,6 @@ const tRfChannelProps rfChannels[NUM_RF_CHANNELS] =
     { 5785, 157, RF_SUBBAND_5_HIGH_GHZ},     //RF_CHAN_157,
     { 5805, 161, RF_SUBBAND_5_HIGH_GHZ},     //RF_CHAN_161,
     { 5825, 165, RF_SUBBAND_5_HIGH_GHZ},     //RF_CHAN_165,
-    { 5845, 169, RF_SUBBAND_5_HIGH_GHZ},     //RF_CHAN_169,
 
     /* 5.9GHz 10 MHz bandwidth (802.11p) */
     { 5852, 170, RF_SUBBAND_5_HIGH_GHZ},     //RF_CHAN_170,
@@ -692,17 +624,6 @@ struct ieee80211_regdomain *vos_world_regdomain(struct regulatory *reg)
    }
 }
 
-bool vos_is_etsi_europe_country(uint8_t *country)
-{
-	int i;
-
-	for (i = 0; i < ARRAY_SIZE(etsi_europe_country); i++) {
-		if (country[0] == etsi_europe_country[i][0] &&
-		    country[1] == etsi_europe_country[i][1])
-			return true;
-	}
-	return false;
-}
 /**
  * vos_reset_global_reg_params - Reset global static reg params
  *
@@ -768,17 +689,6 @@ static int regd_init_wiphy(hdd_context_t *pHddCtx, struct regulatory *reg,
 	wiphy->flags = pHddCtx->reg.reg_flags;
 #endif
 
-#ifdef CLD_REGDB
-	/*
-	 * Set wiphy->regulatory_flags to REGULATORY_WIPHY_SELF_MANAGED
-	 * So kernel would not change wiphy channel flags.
-	 * Later wiphy->regulatory_flags would be changed by
-	 * __wlan_hdd_linux_reg_notifier.
-	 */
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(3,14,0)) || defined(WITH_BACKPORTS)
-	wiphy->regulatory_flags = REGULATORY_WIPHY_SELF_MANAGED;
-#endif
-#endif
 	return 0;
 }
 
@@ -786,14 +696,6 @@ static int reg_init_from_eeprom(hdd_context_t *pHddCtx, struct regulatory *reg,
 				struct wiphy *wiphy)
 {
 	int ret_val = 0;
-
-	if((pHddCtx->cfg_ini->overrideCountryCode[0] != '0' )&&
-	   (pHddCtx->cfg_ini->overrideCountryCode[1] != '0')) {
-		reg->alpha2[0] = pHddCtx->cfg_ini->overrideCountryCode[0];
-		reg->alpha2[1] = pHddCtx->cfg_ini->overrideCountryCode[1];
-		reg->reg_domain = COUNTRY_ERD_FLAG;
-		reg->reg_domain |= regdmn_find_ctry_by_name(reg->alpha2);
-	}
 
 	ret_val = regdmn_get_country_alpha2(reg);
 	if (ret_val) {
@@ -1007,7 +909,7 @@ static void vos_set_5g_channel_params(uint16_t oper_ch,
 				      struct ch_params_s *ch_params)
 {
 	eNVChannelEnabledType chan_state = NV_CHANNEL_ENABLE;
-	const struct bonded_chan *bonded_chan_ptr = NULL;
+	const struct bonded_chan *bonded_chan_ptr;
 	uint16_t center_chan;
 
 	if (CH_WIDTH_MAX <= ch_params->ch_width)
@@ -1570,10 +1472,6 @@ VOS_STATUS vos_nv_get_dfs_region(uint8_t *dfs_region)
 	return VOS_STATUS_SUCCESS;
 }
 
-#ifdef CLD_REGDB
-void __wlan_hdd_linux_reg_notifier(struct wiphy *wiphy,
-                                   struct regulatory_request *request);
-#endif
 /**------------------------------------------------------------------------
   \brief vos_nv_getRegDomainFromCountryCode() - get the regulatory domain of
   a country given its country code
@@ -1597,11 +1495,6 @@ VOS_STATUS vos_nv_getRegDomainFromCountryCode( v_REGDOMAIN_t *pRegDomain,
     hdd_context_t *pHddCtx = NULL;
     struct wiphy *wiphy = NULL;
     int i;
-    int wait_result;
-#ifdef CLD_REGDB
-    struct regulatory_request request;
-#endif
-    v_REGDOMAIN_t temp_reg_domain;
 
     /* sanity checks */
     if (NULL == pRegDomain)
@@ -1642,17 +1535,10 @@ VOS_STATUS vos_nv_getRegDomainFromCountryCode( v_REGDOMAIN_t *pRegDomain,
         return VOS_STATUS_E_FAULT;
     }
 
-#ifdef CLD_REGDB
-    request.alpha2[0] = pHddCtx->reg.alpha2[0];
-    request.alpha2[1] = pHddCtx->reg.alpha2[1];
-    request.initiator = NL80211_REGDOM_SET_BY_DRIVER;
-    request.dfs_region = 0;
-#endif
-
     if (pHddCtx->isLogpInProgress) {
         VOS_TRACE( VOS_MODULE_ID_VOSS, VOS_TRACE_LEVEL_ERROR,
                    (" SSR in progress, return") );
-        *pRegDomain = reg_domain_get();
+        *pRegDomain = temp_reg_domain;
          return VOS_STATUS_SUCCESS;
     }
 
@@ -1692,10 +1578,9 @@ VOS_STATUS vos_nv_getRegDomainFromCountryCode( v_REGDOMAIN_t *pRegDomain,
         temp_reg_domain = REGDOMAIN_WORLD;
     }
 
-    reg_domain_update(temp_reg_domain);
     if (COUNTRY_QUERY == source) {
         *pRegDomain = temp_reg_domain;
-        return VOS_STATUS_SUCCESS;
+         return VOS_STATUS_SUCCESS;
     }
 
     VOS_TRACE( VOS_MODULE_ID_VOSS, VOS_TRACE_LEVEL_INFO,
@@ -1712,78 +1597,18 @@ VOS_STATUS vos_nv_getRegDomainFromCountryCode( v_REGDOMAIN_t *pRegDomain,
             regulatory_hint(wiphy, country_code);
             wait_for_completion_timeout(&pHddCtx->reg_init,
                                         msecs_to_jiffies(REG_WAIT_TIME));
-#ifdef CLD_REGDB
-            __wlan_hdd_linux_reg_notifier(wiphy, &request);
-#endif
         }
 
     } else if (COUNTRY_IE == source || COUNTRY_USER == source) {
-        if (COUNTRY_USER == source)
-            vos_set_cc_source(CNSS_SOURCE_USER);
-        else
-            vos_set_cc_source(CNSS_SOURCE_11D);
-
-        INIT_COMPLETION(pHddCtx->reg_init);
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(3,9,0)) || defined(WITH_BACKPORTS)
         regulatory_hint_user(country_code, NL80211_USER_REG_HINT_USER);
 #else
         regulatory_hint_user(country_code);
 #endif
-        wait_result = wait_for_completion_interruptible_timeout(
-                               &pHddCtx->reg_init,
-                               msecs_to_jiffies(REG_WAIT_TIME));
-        /*
-         * if the country information does not exist with the kernel,
-         * then the driver callback would not be called
-         */
-
-        if (wait_result >= 0)
-        {
-           VOS_TRACE( VOS_MODULE_ID_VOSS, VOS_TRACE_LEVEL_INFO,
-                       "runtime country code : %c%c is found in kernel db",
-                        country_code[0], country_code[1]);
-        }
-        else
-        {
-            VOS_TRACE( VOS_MODULE_ID_VOSS, VOS_TRACE_LEVEL_WARN,
-                       "runtime country code : %c%c is not found"
-                       " in kernel db",
-                        country_code[0], country_code[1]);
-
-            return VOS_STATUS_E_EXISTS;
-        }
     }
 
-    *pRegDomain = reg_domain_get();
+    *pRegDomain = temp_reg_domain;
     return VOS_STATUS_SUCCESS;
-}
-
-/* vos_is_fcc_regdomian() - is the regdomain FCC
- *
- * Return: true if FCC regdomain
- *         false otherwise
- */
-bool vos_is_fcc_regdomain(void)
-{
-	v_CONTEXT_t pVosContext = NULL;
-	hdd_context_t *pHddCtx = NULL;
-	v_REGDOMAIN_t domainId;
-
-	pVosContext = vos_get_global_context(VOS_MODULE_ID_SYS, NULL);
-
-	if (!pVosContext)
-		return false;
-	pHddCtx = vos_get_context(VOS_MODULE_ID_HDD, pVosContext);
-	if (!pHddCtx) {
-		VOS_TRACE(VOS_MODULE_ID_VOSS, VOS_TRACE_LEVEL_ERROR,
-				("Invalid pHddCtx pointer"));
-		return false;
-	}
-	vos_nv_getRegDomainFromCountryCode(&domainId,
-			pHddCtx->reg.alpha2, COUNTRY_QUERY);
-	if (REGDOMAIN_FCC == domainId)
-		return true;
-	return false;
 }
 
 #ifdef FEATURE_STATICALLY_ADD_11P_CHANNELS
@@ -1814,67 +1639,6 @@ bool vos_is_dsrc_channel(uint16_t center_freq)
     }
     return 0;
 }
-
-/**
- * vos_is_channel_support_sub20() - check channel
- * support sub20 channel width
- * @oper_ch: operating channel
- * @ch_width: channel width
- * @sec_ch: secondary channel
- *
- * Return: true or false
- */
-bool vos_is_channel_support_sub20(uint16_t operation_channel,
-				  enum phy_ch_width channel_width,
-				  uint16_t secondary_channel)
-{
-	eNVChannelEnabledType channel_state;
-
-	if (VOS_IS_CHANNEL_5GHZ(operation_channel)) {
-		const struct bonded_chan *bonded_chan_ptr = NULL;
-
-		channel_state =
-		    vos_search_5g_bonded_channel(operation_channel,
-						 channel_width,
-						 &bonded_chan_ptr);
-		if (NV_CHANNEL_DISABLE == channel_state)
-			return false;
-
-		channel_state =
-		    vos_get_5g_bonded_channel_state(operation_channel,
-						    channel_width,
-						    bonded_chan_ptr);
-		if (NV_CHANNEL_DISABLE == channel_state)
-			return false;
-
-	} else if (VOS_IS_CHANNEL_24GHZ(operation_channel)) {
-		channel_state =
-		    vos_get_2g_bonded_channel_state(operation_channel,
-						    channel_width,
-						    secondary_channel);
-		if (NV_CHANNEL_DISABLE == channel_state)
-			return false;
-	}
-
-	return true;
-}
-
-/**
- * vos_phy_channel_width_to_sub20: convert phy channel width
- * to sub20 channel width
- * @channel_width:  phy channel width
- * Return: sub20 channel width
- */
-uint8_t vos_phy_channel_width_to_sub20(enum phy_ch_width channel_width)
-{
-	if (channel_width == CH_WIDTH_5MHZ)
-		return SUB20_MODE_5MHZ;
-	else if (channel_width == CH_WIDTH_10MHZ)
-		return SUB20_MODE_10MHZ;
-	else
-		return SUB20_MODE_NONE;
-}
-
 /**
  * vos_update_band: Update the band
  * @eBand: Band value
@@ -1963,121 +1727,8 @@ int vos_update_band(v_U8_t  band_capability)
 	return 0;
 }
 
-#ifdef CLD_REGDB
-
-/**
- * freq_in_rule_band - tells us if a frequency is in a frequency band
- * @freq_range: frequency rule we want to query
- * @freq_khz: frequency we are inquiring about
- *
- * This lets us know if a specific frequency rule is or is not relevant to
- * a specific frequency's band. Bands are device specific and artificial
- * definitions (the "2.4 GHz band", the "5 GHz band" and the "60GHz band"),
- * however it is safe for now to assume that a frequency rule should not be
- * part of a frequency's band if the start freq or end freq are off by more
- * than 2 GHz for the 2.4 and 5 GHz bands, and by more than 10 GHz for the
- * 60 GHz band.
- * This resolution can be lowered and should be considered as we add
- * regulatory rule support for other "bands".
- **/
-static bool freq_in_rule_band(const struct ieee80211_freq_range *freq_range,
-			      u32 freq_khz)
-{
-#define ONE_GHZ_IN_KHZ	1000000
-	/*
-	 * From 802.11ad: directional multi-gigabit (DMG):
-	 * Pertaining to operation in a frequency band containing a channel
-	 * with the Channel starting frequency above 45 GHz.
-	 */
-	u32 limit = freq_khz > 45 * ONE_GHZ_IN_KHZ ?
-			10 * ONE_GHZ_IN_KHZ : 2 * ONE_GHZ_IN_KHZ;
-	if (abs(freq_khz - freq_range->start_freq_khz) <= limit)
-		return true;
-	if (abs(freq_khz - freq_range->end_freq_khz) <= limit)
-		return true;
-	return false;
-#undef ONE_GHZ_IN_KHZ
-}
-
-static bool alpha2_equal(const char *alpha2_x, const char *alpha2_y)
-{
-	if (!alpha2_x || !alpha2_y)
-		return false;
-	return alpha2_x[0] == alpha2_y[0] && alpha2_x[1] == alpha2_y[1];
-}
-
-const struct ieee80211_regdomain* search_regd(const char* alpha2)
-{
-	const struct ieee80211_regdomain *curdom = NULL;
-	int i;
-
-	for (i = 0; i < reg_regdb_size; i++) {
-		curdom = reg_regdb[i];
-
-		if (alpha2_equal(alpha2, curdom->alpha2)) {
-			return curdom;
-		}
-	}
-	return NULL;
-}
-
-static bool reg_does_bw_fit(const struct ieee80211_freq_range *freq_range,
-			    u32 center_freq_khz, u32 bw_khz)
-{
-	u32 start_freq_khz, end_freq_khz;
-
-	start_freq_khz = center_freq_khz - (bw_khz/2);
-	end_freq_khz = center_freq_khz + (bw_khz/2);
-
-	if (start_freq_khz >= freq_range->start_freq_khz &&
-	    end_freq_khz <= freq_range->end_freq_khz)
-		return true;
-
-	return false;
-}
-
-static const struct ieee80211_reg_rule *
-freq_reg_info_regd(struct wiphy *wiphy, u32 center_freq,
-        const struct ieee80211_regdomain *regd)
-{
-	int i;
-	bool band_rule_found = false;
-	bool bw_fits = false;
-
-	if (!regd)
-		return ERR_PTR(-EINVAL);
-
-	for (i = 0; i < regd->n_reg_rules; i++) {
-		const struct ieee80211_reg_rule *rr;
-		const struct ieee80211_freq_range *fr = NULL;
-
-		rr = &regd->reg_rules[i];
-		fr = &rr->freq_range;
-
-		/*
-		 * We only need to know if one frequency rule was
-		 * was in center_freq's band, that's enough, so lets
-		 * not overwrite it once found
-		 */
-		if (!band_rule_found)
-			band_rule_found = freq_in_rule_band(fr, center_freq);
-
-		bw_fits = reg_does_bw_fit(fr, center_freq, MHZ_TO_KHZ(20));
-
-		if (band_rule_found && bw_fits)
-			return rr;
-	}
-
-	if (!band_rule_found)
-		return ERR_PTR(-ERANGE);
-
-	return ERR_PTR(-EINVAL);
-}
-#endif
-
 /* create_linux_regulatory_entry to populate internal structures from wiphy */
-static int create_linux_regulatory_entry(v_REGDOMAIN_t temp_reg_domain,
-                                         struct wiphy *wiphy,
+static int create_linux_regulatory_entry(struct wiphy *wiphy,
                                          v_U8_t nBandCapability,
                                          bool reset)
 {
@@ -2089,9 +1740,6 @@ static int create_linux_regulatory_entry(v_REGDOMAIN_t temp_reg_domain,
 	 int err;
 #endif
     const struct ieee80211_reg_rule *reg_rule;
-#ifdef CLD_REGDB
-    const struct ieee80211_regdomain* regd;
-#endif
     pVosContext = vos_get_global_context(VOS_MODULE_ID_SYS, NULL);
 
     if (NULL != pVosContext)
@@ -2120,15 +1768,6 @@ static int create_linux_regulatory_entry(v_REGDOMAIN_t temp_reg_domain,
         VOS_TRACE(VOS_MODULE_ID_VOSS, VOS_TRACE_LEVEL_INFO,
                   "BandCapability is set to 2G only");
 
-    if (pnvEFSTable == NULL)
-    {
-        VOS_TRACE(VOS_MODULE_ID_VOSS, VOS_TRACE_LEVEL_ERROR,
-                  "error: pnvEFSTable is NULL, probably not parsed nv.bin yet");
-        return -1;
-    }
-    vos_mem_zero(pnvEFSTable->halnv.tables.regDomains[temp_reg_domain].channels,
-		 NUM_RF_CHANNELS * sizeof(sRegulatoryChannel));
-
     for (i = 0, m = 0; i<IEEE80211_NUM_BANDS; i++)
     {
         if (wiphy->bands[i] == NULL)
@@ -2141,6 +1780,13 @@ static int create_linux_regulatory_entry(v_REGDOMAIN_t temp_reg_domain,
             m = 0;
         else
             m = wiphy->bands[i-1]->n_channels + m;
+
+        if (pnvEFSTable == NULL)
+        {
+            VOS_TRACE(VOS_MODULE_ID_VOSS, VOS_TRACE_LEVEL_ERROR,
+                      "error: pnvEFSTable is NULL, probably not parsed nv.bin yet");
+            return -1;
+        }
 
         for (j = 0; j < wiphy->bands[i]->n_channels; j++)
         {
@@ -2163,14 +1809,8 @@ static int create_linux_regulatory_entry(v_REGDOMAIN_t temp_reg_domain,
 #endif
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(3,9,0)) || defined(WITH_BACKPORTS)
-#ifdef CLD_REGDB
-                regd = search_regd(pHddCtx->reg.alpha2);
-                reg_rule = freq_reg_info_regd(wiphy,
-                           MHZ_TO_KHZ(wiphy->bands[i]->channels[j].center_freq), regd);
-#else
-                reg_rule = freq_reg_info(wiphy,
-                           MHZ_TO_KHZ(wiphy->bands[i]->channels[j].center_freq));
-#endif
+                reg_rule = freq_reg_info(wiphy, MHZ_TO_KHZ(wiphy->bands[i]->
+                                         channels[j].center_freq));
 #else
                 err = freq_reg_info(wiphy, MHZ_TO_KHZ(wiphy->bands[i]->
                                     channels[j].center_freq),
@@ -2319,27 +1959,13 @@ static int create_linux_regulatory_entry(v_REGDOMAIN_t temp_reg_domain,
                    }
                 }
             } else {
-                /* there are 14 channel in hdd_channels_2_4_GHZ,
-                 * there are 24/25 hdd_channels_5_GHZ,
-                 * there are 2 channel in hdd_etsi_srd_chan
-                 * the last element of wiphy->bands[i]->channels[j]
-                 * is channel 173, and the index is 39/40.*/
-                if((!pHddCtx->cfg_ini->dot11p_mode) && (k > RF_CHAN_169)) {
-                   pnvEFSTable->halnv.tables.regDomains[temp_reg_domain].
-                       channels[RF_CHAN_173].enabled = NV_CHANNEL_ENABLE;
-                   pnvEFSTable->halnv.tables.regDomains[temp_reg_domain].
-                       channels[RF_CHAN_173].pwrLimit =
-                       (tANI_S8) ((wiphy->bands[i]->channels[j].max_power));
-                } else {
-                    /* Enable is only last flag we support */
-                    pnvEFSTable->halnv.tables.regDomains[temp_reg_domain].
-                        channels[k].enabled = NV_CHANNEL_ENABLE;
+                /* Enable is only last flag we support */
+                pnvEFSTable->halnv.tables.regDomains[temp_reg_domain].
+                    channels[k].enabled = NV_CHANNEL_ENABLE;
 
-                    /* max_power is in dBm */
-                    pnvEFSTable->halnv.tables.regDomains[temp_reg_domain].
-                        channels[k].pwrLimit =
-                        (tANI_S8) ((wiphy->bands[i]->channels[j].max_power));
-                }
+                /* max_power is in dBm */
+                pnvEFSTable->halnv.tables.regDomains[temp_reg_domain].channels[k].pwrLimit =
+                    (tANI_S8) ((wiphy->bands[i]->channels[j].max_power));
 
                 /* Disable the center channel if neither HT40+ nor HT40- is allowed
                  */
@@ -2453,44 +2079,6 @@ static void restore_custom_reg_settings(struct wiphy *wiphy)
 }
 #endif
 
-static void hdd_debug_cc_timer_expired_handler(void *arg)
-{
-	hdd_context_t *hdd_ctx_ptr = NULL;
-	tpAniSirGlobal mac_ptr = NULL;
-	tpPESession pesession = NULL;
-	uint32_t roam_session_id = 0;
-	uint8_t pe_session_id = 0;
-	VOS_TRACE(VOS_MODULE_ID_VOSS, VOS_TRACE_LEVEL_INFO,
-		  ("%s ENTER "), __func__);
-
-	if (!arg)
-		return;
-	hdd_ctx_ptr = (hdd_context_t *)arg;
-	mac_ptr =  PMAC_STRUCT(hdd_ctx_ptr->hHal);
-	vos_timer_destroy(&(hdd_ctx_ptr->reg.reg_set_timer));
-	regdmn_set_regval(&hdd_ctx_ptr->reg);
-
-	if (vos_get_concurrency_mode() == VOS_STA ||
-	    vos_get_concurrency_mode() == VOS_STA_SAP)
-		for (roam_session_id = 0;
-		     roam_session_id < CSR_ROAM_SESSION_MAX;
-		     roam_session_id++) {
-		if (!CSR_IS_SESSION_VALID(mac_ptr, roam_session_id)) {
-			continue;
-		}
-		if (mac_ptr->roam.roamSession[roam_session_id].connectState ==
-		    eCSR_ASSOC_STATE_TYPE_INFRA_ASSOCIATED) {
-			pesession =
-			    peFindSessionByBssid(mac_ptr,
-						 mac_ptr->roam.roamSession[roam_session_id].connectedProfile.bssid,
-						 &pe_session_id);
-			if (pesession != NULL)
-				lim_update_max_txpower_ind(mac_ptr, pesession);
-			return;
-		}
-	}
-}
-
 /*
  * Function: wlan_hdd_linux_reg_notifier
  * This function is called from cfg80211 core to provide regulatory settings
@@ -2512,8 +2100,6 @@ int __wlan_hdd_linux_reg_notifier(struct wiphy *wiphy,
     int i;
     v_BOOL_t isVHT80Allowed;
     bool reset = false;
-    VOS_TIMER_STATE timer_status;
-    v_REGDOMAIN_t temp_reg_domain;
 
     VOS_TRACE(VOS_MODULE_ID_VOSS, VOS_TRACE_LEVEL_INFO,
               FL("country: %c%c, initiator %d, dfs_region: %d"),
@@ -2605,7 +2191,6 @@ int __wlan_hdd_linux_reg_notifier(struct wiphy *wiphy,
         }
         if (NL80211_REGDOM_SET_BY_CORE == request->initiator) {
             pHddCtx->reg.cc_src = COUNTRY_CODE_SET_BY_CORE;
-            vos_set_cc_source(CNSS_SOURCE_CORE);
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(3,14,0)) || defined(WITH_BACKPORTS)
             if (wiphy->regulatory_flags & REGULATORY_CUSTOM_REG)
 #else
@@ -2615,10 +2200,7 @@ int __wlan_hdd_linux_reg_notifier(struct wiphy *wiphy,
         } else if (NL80211_REGDOM_SET_BY_DRIVER == request->initiator) {
             pHddCtx->reg.cc_src = COUNTRY_CODE_SET_BY_DRIVER;
         } else {
-            if (vos_get_cc_source() == CNSS_SOURCE_11D)
-                pHddCtx->reg.cc_src = COUNTRY_CODE_SET_BY_11D;
-            else
-                pHddCtx->reg.cc_src = COUNTRY_CODE_SET_BY_USER;
+            pHddCtx->reg.cc_src = COUNTRY_CODE_SET_BY_USER;
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(3,14,0)) && !defined(WITH_BACKPORTS)
             if ((request->alpha2[0] == '0') &&
                 (request->alpha2[1] == '0') &&
@@ -2659,8 +2241,7 @@ int __wlan_hdd_linux_reg_notifier(struct wiphy *wiphy,
         isVHT80Allowed = pHddCtx->isVHT80Allowed;
         regChannels =
             pnvEFSTable->halnv.tables.regDomains[temp_reg_domain].channels;
-        if (create_linux_regulatory_entry(temp_reg_domain,
-                                          wiphy,
+        if (create_linux_regulatory_entry(wiphy,
                                           nBandCapability,
                                           reset) == 0)
         {
@@ -2670,6 +2251,9 @@ int __wlan_hdd_linux_reg_notifier(struct wiphy *wiphy,
 
         if (pHddCtx->isVHT80Allowed != isVHT80Allowed)
             hdd_checkandupdate_phymode( pHddCtx);
+
+        if (NL80211_REGDOM_SET_BY_DRIVER == request->initiator)
+            complete(&pHddCtx->reg_init);
 
         /* now pass the new country information to sme */
         if (request->alpha2[0] == '0' && request->alpha2[1] == '0')
@@ -2682,29 +2266,9 @@ int __wlan_hdd_linux_reg_notifier(struct wiphy *wiphy,
             sme_GenericChangeCountryCode(pHddCtx->hHal, country_code,
                                          temp_reg_domain);
         }
-        reg_domain_update(temp_reg_domain);
 
-        if (pHddCtx->cfg_ini->sta_change_cc_via_beacon) {
-            /* Due the firmware process, host side need to send
-             * WMI_SCAN_CHAN_LIST_CMDID before WMI_PDEV_SET_REGDOMAIN_CMDID, so
-             * that tx-power setting for operation channel can be applied,
-             * so use timer to postpone SET_REGDOMAIN_CMDID
-             */
-            if (pHddCtx->reg.reg_set_timer.state == 0)
-                timer_status = VOS_TIMER_STATE_UNUSED;
-            else {
-                do {
-                    timer_status =
-                    vos_timer_getCurrentState(&(pHddCtx->reg.reg_set_timer));
-                } while(timer_status != VOS_TIMER_STATE_UNUSED);
-            }
-            vos_timer_init(&(pHddCtx->reg.reg_set_timer), VOS_TIMER_TYPE_SW,
-                           hdd_debug_cc_timer_expired_handler,
-                           (void *)pHddCtx);
-            vos_timer_start(&(pHddCtx->reg.reg_set_timer), REG_SET_WAIT_MS);
-        } else {
-            regdmn_set_regval(&pHddCtx->reg);
-        }
+        /* send CTL info to firmware */
+        regdmn_set_regval(&pHddCtx->reg);
 
         /* set dfs_region info */
         vos_nv_set_dfs_region(request->dfs_region);
@@ -2712,10 +2276,6 @@ int __wlan_hdd_linux_reg_notifier(struct wiphy *wiphy,
         regdmn_set_dfs_region(&pHddCtx->reg);
 
         hdd_set_dfs_regdomain(pHddCtx,false);
-
-        if ((NL80211_REGDOM_SET_BY_DRIVER == request->initiator) ||
-            (NL80211_REGDOM_SET_BY_USER == request->initiator))
-            complete(&pHddCtx->reg_init);
 
     default:
         break;
@@ -2755,7 +2315,6 @@ VOS_STATUS vos_init_wiphy_from_eeprom(void)
    v_CONTEXT_t pVosContext = NULL;
    hdd_context_t *pHddCtx = NULL;
    struct wiphy *wiphy = NULL;
-   v_REGDOMAIN_t temp_reg_domain;
 
    pVosContext = vos_get_global_context(VOS_MODULE_ID_SYS, NULL);
 
@@ -2781,15 +2340,13 @@ VOS_STATUS vos_init_wiphy_from_eeprom(void)
 
    if (is_world_regd(pHddCtx->reg.reg_domain)) {
       temp_reg_domain = REGDOMAIN_WORLD;
-      if (create_linux_regulatory_entry(temp_reg_domain,
-                                        wiphy,
+      if (create_linux_regulatory_entry(wiphy,
                                         pHddCtx->cfg_ini->nBandCapability,
                                         true) != 0) {
          VOS_TRACE(VOS_MODULE_ID_VOSS, VOS_TRACE_LEVEL_ERROR,
                ("Error while creating regulatory entry"));
          return VOS_STATUS_E_FAULT;
       }
-      reg_domain_update(temp_reg_domain);
    }
 
    init_completion(&pHddCtx->reg_init);

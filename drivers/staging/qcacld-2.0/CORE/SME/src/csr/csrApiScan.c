@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2011-2019 The Linux Foundation. All rights reserved.
+ * Copyright (c) 2011-2016 The Linux Foundation. All rights reserved.
  *
  * Previously licensed under the ISC license by Qualcomm Atheros, Inc.
  *
@@ -74,8 +74,6 @@
 /* Must be less than 100, represent the percentage of new RSSI */
 #define CSR_SCAN_RESULT_RSSI_WEIGHT     80
 
-#define CSR_PURGE_RSSI_THRESHOLD     -70
-
 #define MAX_ACTIVE_SCAN_FOR_ONE_CHANNEL 140
 #define MIN_ACTIVE_SCAN_FOR_ONE_CHANNEL 120
 
@@ -93,6 +91,9 @@ void csrScanGetResultTimerHandler(void *);
 static void csrPurgeScanResultByAge(void *pv);
 void csrScanIdleScanTimerHandler(void *);
 static void csrSetDefaultScanTiming( tpAniSirGlobal pMac, tSirScanType scanType, tCsrScanRequest *pScanRequest);
+#ifdef WLAN_AP_STA_CONCURRENCY
+static void csrStaApConcTimerHandler(void *);
+#endif
 tANI_BOOLEAN csrIsSupportedChannel(tpAniSirGlobal pMac, tANI_U8 channelId);
 eHalStatus csrScanChannels( tpAniSirGlobal pMac, tSmeCmd *pCommand );
 void csrSetCfgValidChannelList( tpAniSirGlobal pMac, tANI_U8 *pChannelList, tANI_U8 NumChannels );
@@ -110,7 +111,7 @@ eHalStatus csrSetBGScanChannelList( tpAniSirGlobal pMac, tANI_U8 *pAdjustChannel
 void csrReleaseCmdSingle(tpAniSirGlobal pMac, tSmeCmd *pCommand);
 tANI_BOOLEAN csrRoamIsValidChannel( tpAniSirGlobal pMac, tANI_U8 channel );
 void csrPruneChannelListForMode( tpAniSirGlobal pMac, tCsrChannel *pChannelList );
-void csr_purge_scan_result(tpAniSirGlobal mac_ctx);
+void csr_purge_old_scan_results(tpAniSirGlobal mac_ctx);
 
 #define CSR_IS_SOCIAL_CHANNEL(channel) (((channel) == 1) || ((channel) == 6) || ((channel) == 11) )
 
@@ -185,6 +186,14 @@ eHalStatus csrScanOpen( tpAniSirGlobal pMac )
             smsLog(pMac, LOGE, FL("cannot allocate memory for getResult timer"));
             break;
         }
+#ifdef WLAN_AP_STA_CONCURRENCY
+        status = vos_timer_init(&pMac->scan.hTimerStaApConcTimer, VOS_TIMER_TYPE_SW, csrStaApConcTimerHandler, pMac);
+        if (!HAL_STATUS_SUCCESS(status))
+        {
+            smsLog(pMac, LOGE, FL("cannot allocate memory for hTimerStaApConcTimer timer"));
+            break;
+        }
+#endif
         status = vos_timer_init(&pMac->scan.hTimerIdleScan, VOS_TIMER_TYPE_SW, csrScanIdleScanTimerHandler, pMac);
         if (!HAL_STATUS_SUCCESS(status))
         {
@@ -215,6 +224,9 @@ eHalStatus csrScanClose( tpAniSirGlobal pMac )
     csrLLClose(&pMac->scan.channelPowerInfoList5G);
     csrScanDisable(pMac);
     vos_timer_destroy(&pMac->scan.hTimerGetResult);
+#ifdef WLAN_AP_STA_CONCURRENCY
+    vos_timer_destroy(&pMac->scan.hTimerStaApConcTimer);
+#endif
     vos_timer_destroy(&pMac->scan.hTimerIdleScan);
     return eHAL_STATUS_SUCCESS;
 }
@@ -262,6 +274,8 @@ static void csrSetDefaultScanTiming( tpAniSirGlobal pMac, tSirScanType scanType,
             pScanRequest->maxChnTime = pMac->roam.configParam.nPassiveMaxChnTimeConc;
             pScanRequest->minChnTime = pMac->roam.configParam.nPassiveMinChnTimeConc;
         }
+        pScanRequest->maxChnTimeBtc = pMac->roam.configParam.nActiveMaxChnTimeBtc;
+        pScanRequest->minChnTimeBtc = pMac->roam.configParam.nActiveMinChnTimeBtc;
 
         pScanRequest->restTime = pMac->roam.configParam.nRestTimeConc;
         pScanRequest->min_rest_time = pMac->roam.configParam.min_rest_time_conc;
@@ -289,6 +303,8 @@ static void csrSetDefaultScanTiming( tpAniSirGlobal pMac, tSirScanType scanType,
         pScanRequest->maxChnTime = pMac->roam.configParam.nPassiveMaxChnTime;
         pScanRequest->minChnTime = pMac->roam.configParam.nPassiveMinChnTime;
     }
+        pScanRequest->maxChnTimeBtc = pMac->roam.configParam.nActiveMaxChnTimeBtc;
+        pScanRequest->minChnTimeBtc = pMac->roam.configParam.nActiveMinChnTimeBtc;
 
 #ifdef WLAN_AP_STA_CONCURRENCY
     /* No rest time/Idle time if no sessions are connected. */
@@ -308,12 +324,31 @@ eHalStatus csrQueueScanRequest(tpAniSirGlobal pMac, tANI_U8 sessionId,
     tANI_BOOLEAN fNoCmdPending;
     tSmeCmd *pQueueScanCmd=NULL;
     tSmeCmd *pSendScanCmd=NULL;
+    tANI_U8  nNumChanCombinedConc = 0;
     if (NULL == pScanCmd)
     {
         smsLog (pMac, LOGE, FL("Scan Req cmd is NULL"));
         return eHAL_STATUS_FAILURE;
     }
+    /* split scan if any one of the following:
+     * - STA session is connected and the scan is not a P2P search
+     * - any P2P session is connected
+     * Do not split scans if no concurrent infra connections are
+     * active and if the scan is a BG scan triggered by LFR (OR)
+     * any scan if LFR is in the middle of a BG scan. Splitting
+     * the scan is delaying the time it takes for LFR to find
+     * candidates and resulting in disconnects.
+     */
 
+    if(csrIsStaSessionConnected(pMac) &&
+       !csrIsP2pOrSapSessionConnected(pMac))
+    {
+      nNumChanCombinedConc = pMac->roam.configParam.nNumStaChanCombinedConc;
+    }
+    else if(csrIsP2pOrSapSessionConnected(pMac))
+    {
+      nNumChanCombinedConc = pMac->roam.configParam.nNumP2PChanCombinedConc;
+    }
     if ( (csrIsStaSessionConnected(pMac) &&
 #ifdef FEATURE_WLAN_LFR
          (csrIsConcurrentInfraConnected(pMac) ||
@@ -324,7 +359,10 @@ eHalStatus csrQueueScanRequest(tpAniSirGlobal pMac, tANI_U8 sessionId,
          (pScanCmd->u.scanCmd.u.scanRequest.p2pSearch != 1)) ||
             (csrIsP2pOrSapSessionConnected(pMac)))
     {
+        tCsrScanRequest scanReq;
         tANI_U8 numChn = pScanCmd->u.scanCmd.u.scanRequest.ChannelInfo.numOfChannels;
+        tCsrChannelInfo *pChnInfo = &scanReq.ChannelInfo;
+        tANI_U8    channelToScan[WNI_CFG_VALID_CHANNEL_LIST_LEN];
         tANI_BOOLEAN bMemAlloc = eANI_BOOLEAN_FALSE;
 
         if (numChn == 0)
@@ -352,11 +390,98 @@ eHalStatus csrQueueScanRequest(tpAniSirGlobal pMac, tANI_U8 sessionId,
             pScanCmd->u.scanCmd.u.scanRequest.ChannelInfo.numOfChannels = numChn;
         }
 
-        pSendScanCmd = pScanCmd;
-        pSendScanCmd->u.scanCmd.u.scanRequest.BSSType = eCSR_BSS_TYPE_ANY;
-        //Use concurrency values for min/maxChnTime.
-        //We know csrIsAnySessionConnected(pMac) returns TRUE here
-        csrSetDefaultScanTiming(pMac, pSendScanCmd->u.scanCmd.u.scanRequest.scanType, &pSendScanCmd->u.scanCmd.u.scanRequest);
+        //Whenever we get a scan request with multiple channels we break it up into 2 requests
+        //First request  for first channel to scan and second request to scan remaining channels
+        if ( numChn > nNumChanCombinedConc)
+        {
+            vos_mem_set(&scanReq, sizeof(tCsrScanRequest), 0);
+
+            pQueueScanCmd = csrGetCommandBuffer(pMac); //optimize this to use 2 command buffer only
+            if (!pQueueScanCmd)
+            {
+                if (bMemAlloc)
+                {
+                    vos_mem_free(pScanCmd->u.scanCmd.u.scanRequest.ChannelInfo.ChannelList);
+                    pScanCmd->u.scanCmd.u.scanRequest.ChannelInfo.ChannelList = NULL;
+
+                }
+                smsLog( pMac, LOGE, FL(" Failed to get Queue command buffer") );
+                return eHAL_STATUS_FAILURE;
+            }
+            pQueueScanCmd->command = pScanCmd->command;
+            pQueueScanCmd->sessionId = pScanCmd->sessionId;
+            pQueueScanCmd->u.scanCmd.callback = pScanCmd->u.scanCmd.callback;
+            pQueueScanCmd->u.scanCmd.pContext = pScanCmd->u.scanCmd.pContext;
+            pQueueScanCmd->u.scanCmd.reason = pScanCmd->u.scanCmd.reason;
+            pQueueScanCmd->u.scanCmd.scanID = pMac->scan.nextScanID++; //let it wrap around
+
+            /* First copy all the parameters to local variable of scan request */
+            csrScanCopyRequest(pMac, &scanReq, &pScanCmd->u.scanCmd.u.scanRequest);
+
+            /* Now modify the elements of local var scan request required to be modified for split scan */
+            if(scanReq.ChannelInfo.ChannelList != NULL)
+            {
+                vos_mem_free(scanReq.ChannelInfo.ChannelList);
+                scanReq.ChannelInfo.ChannelList = NULL;
+            }
+
+            pChnInfo->numOfChannels = pScanCmd->u.scanCmd.u.scanRequest.ChannelInfo.numOfChannels - nNumChanCombinedConc;
+
+            VOS_TRACE(VOS_MODULE_ID_SME, VOS_TRACE_LEVEL_WARN,
+                    FL(" &channelToScan %p pScanCmd(%p) pScanCmd->u.scanCmd.u.scanRequest.ChannelInfo.ChannelList(%p)numChn(%d)"),
+                    &channelToScan[0], pScanCmd,
+                    pScanCmd->u.scanCmd.u.scanRequest.ChannelInfo.ChannelList, numChn);
+
+            vos_mem_copy(&channelToScan[0],
+                     &pScanCmd->u.scanCmd.u.scanRequest.ChannelInfo.ChannelList[
+                     nNumChanCombinedConc],
+                     pChnInfo->numOfChannels * sizeof(tANI_U8));
+
+            pChnInfo->ChannelList = &channelToScan[0];
+
+            scanReq.BSSType = eCSR_BSS_TYPE_ANY;
+            //Use concurrency values for min/maxChnTime.
+            //We know csrIsAnySessionConnected(pMac) returns TRUE here
+            csrSetDefaultScanTiming(pMac, scanReq.scanType, &scanReq);
+
+            status = csrScanCopyRequest(pMac, &pQueueScanCmd->u.scanCmd.u.scanRequest, &scanReq);
+
+            if(!HAL_STATUS_SUCCESS(status))
+            {
+                if (bMemAlloc)
+                {
+                    vos_mem_free(pScanCmd->u.scanCmd.u.scanRequest.ChannelInfo.ChannelList);
+                    pScanCmd->u.scanCmd.u.scanRequest.ChannelInfo.ChannelList = NULL;
+
+                }
+                if( scanReq.pIEField != NULL)
+                {
+                    vos_mem_free(scanReq.pIEField);
+                    scanReq.pIEField = NULL;
+                }
+                smsLog( pMac, LOGE, FL(" Failed to get copy csrScanRequest = %d"), status );
+                return eHAL_STATUS_FAILURE;
+            }
+            /* Clean the local scan variable */
+            scanReq.ChannelInfo.ChannelList = NULL;
+            scanReq.ChannelInfo.numOfChannels = 0;
+            csrScanFreeRequest(pMac, &scanReq);
+
+            /* setup the command to scan 2 channels */
+            pSendScanCmd = pScanCmd;
+            pSendScanCmd->u.scanCmd.u.scanRequest.ChannelInfo.numOfChannels = nNumChanCombinedConc;
+            pSendScanCmd->u.scanCmd.u.scanRequest.BSSType = eCSR_BSS_TYPE_ANY;
+            //Use concurrency values for min/maxChnTime.
+            //We know csrIsAnySessionConnected(pMac) returns TRUE here
+            csrSetDefaultScanTiming(pMac, pSendScanCmd->u.scanCmd.u.scanRequest.scanType, &pSendScanCmd->u.scanCmd.u.scanRequest);
+            pSendScanCmd->u.scanCmd.callback = NULL;
+        } else {
+            pSendScanCmd = pScanCmd;
+            pSendScanCmd->u.scanCmd.u.scanRequest.BSSType = eCSR_BSS_TYPE_ANY;
+            //Use concurrency values for min/maxChnTime.
+            //We know csrIsAnySessionConnected(pMac) returns TRUE here
+            csrSetDefaultScanTiming(pMac, pSendScanCmd->u.scanCmd.u.scanRequest.scanType, &pSendScanCmd->u.scanCmd.u.scanRequest);
+        }
 
         fNoCmdPending = csrLLIsListEmpty( &pMac->scan.scanCmdPendingList, LL_ACCESS_LOCK );
 
@@ -469,6 +594,7 @@ eHalStatus csrScanRequest(tpAniSirGlobal pMac, tANI_U16 sessionId,
 {
     eHalStatus status = eHAL_STATUS_FAILURE;
     tSmeCmd *pScanCmd = NULL;
+    eCsrConnectState ConnectState;
 
     if(pScanRequest == NULL)
     {
@@ -584,6 +710,28 @@ eHalStatus csrScanRequest(tpAniSirGlobal pMac, tANI_U16 sessionId,
                     pScanRequest->maxChnTime += P2P_SEARCH_DWELL_TIME_INCREASE;
                 }
 
+                 /*For Standalone wlan : channel time will remain the same.
+                   For BTC with A2DP up: Channel time = Channel time * 2, if station is not already associated.
+                   This has been done to provide a larger scan window for faster connection during btc.Else Scan is seen
+                   to take a long time.
+                   For BTC with A2DP up: Channel time will not be doubled, if station is already associated.
+                 */
+                status = csrRoamGetConnectState(pMac,sessionId,&ConnectState);
+                if (HAL_STATUS_SUCCESS(status) &&
+                    pMac->btc.fA2DPUp &&
+                   (eCSR_ASSOC_STATE_TYPE_INFRA_ASSOCIATED != ConnectState) &&
+                   (eCSR_ASSOC_STATE_TYPE_IBSS_CONNECTED != ConnectState))
+                {
+                    pScanRequest->maxChnTime = pScanRequest->maxChnTime << 1;
+                    pScanRequest->minChnTime = pScanRequest->minChnTime << 1;
+                    smsLog( pMac, LOG1, FL("BTC A2DP up, doubling max and min"
+                          " ChnTime (Max=%d Min=%d)"),
+                          pScanRequest->maxChnTime,
+                          pScanRequest->minChnTime);
+                }
+
+                pScanRequest->maxChnTimeBtc = pMac->roam.configParam.nActiveMaxChnTimeBtc;
+                pScanRequest->minChnTimeBtc = pMac->roam.configParam.nActiveMinChnTimeBtc;
                 //Need to make the following atomic
                 pScanCmd->u.scanCmd.scanID = pMac->scan.nextScanID++; //let it wrap around
 
@@ -614,12 +762,6 @@ eHalStatus csrScanRequest(tpAniSirGlobal pMac, tANI_U16 sessionId,
                     {
                         tANI_U32 numChn = pMac->scan.baseChannels.numChannels;
 
-                        if (numChn > WNI_CFG_VALID_CHANNEL_LIST_LEN) {
-                           smsLog(pMac, LOGE,
-                               FL("Invalid number of channels: %d"), numChn);
-                           status = eHAL_STATUS_FAILURE;
-                           break;
-                        }
                         vos_mem_set(&p11dScanCmd->u.scanCmd, sizeof(tScanCmd), 0);
                         pChnInfo->ChannelList = vos_mem_malloc(numChn);
                         if ( NULL == pChnInfo->ChannelList )
@@ -654,6 +796,9 @@ eHalStatus csrScanRequest(tpAniSirGlobal pMac, tANI_U16 sessionId,
                             p11dScanCmd->u.scanCmd.reason = eCsrScanIdleScan;
                             scanReq.maxChnTime = pMac->roam.configParam.nActiveMaxChnTime;
                             scanReq.minChnTime = pMac->roam.configParam.nActiveMinChnTime;
+
+                            scanReq.maxChnTimeBtc = pMac->roam.configParam.nActiveMaxChnTimeBtc;
+                            scanReq.minChnTimeBtc = pMac->roam.configParam.nActiveMinChnTimeBtc;
                         }
                         if (pMac->roam.configParam.nInitialDwellTime)
                         {
@@ -904,6 +1049,8 @@ eHalStatus csrScanAllChannels(tpAniSirGlobal pMac, eCsrRequestType reqType)
     scanReq.requestType = reqType;
     scanReq.maxChnTime = pMac->roam.configParam.nActiveMaxChnTime;
     scanReq.minChnTime = pMac->roam.configParam.nActiveMinChnTime;
+    scanReq.maxChnTimeBtc = pMac->roam.configParam.nActiveMaxChnTimeBtc;
+    scanReq.minChnTimeBtc = pMac->roam.configParam.nActiveMinChnTimeBtc;
     //Scan with invalid sessionId.
     //This results in SME using the first available session to scan.
     status = csrScanRequest(pMac, CSR_SESSION_ID_INVALID, &scanReq,
@@ -1191,6 +1338,8 @@ eHalStatus csrScanRequestLostLink1( tpAniSirGlobal pMac, tANI_U32 sessionId )
         pCommand->u.scanCmd.pContext = NULL;
         pCommand->u.scanCmd.u.scanRequest.maxChnTime = pMac->roam.configParam.nActiveMaxChnTime;
         pCommand->u.scanCmd.u.scanRequest.minChnTime = pMac->roam.configParam.nActiveMinChnTime;
+        pCommand->u.scanCmd.u.scanRequest.maxChnTimeBtc = pMac->roam.configParam.nActiveMaxChnTimeBtc;
+        pCommand->u.scanCmd.u.scanRequest.minChnTimeBtc = pMac->roam.configParam.nActiveMinChnTimeBtc;
         pCommand->u.scanCmd.u.scanRequest.scanType = eSIR_ACTIVE_SCAN;
         if(pSession->connectedProfile.SSID.length)
         {
@@ -1366,6 +1515,8 @@ eHalStatus csrScanRequestLostLink2( tpAniSirGlobal pMac, tANI_U32 sessionId )
         pCommand->u.scanCmd.pContext = NULL;
         pCommand->u.scanCmd.u.scanRequest.maxChnTime = pMac->roam.configParam.nActiveMaxChnTime;
         pCommand->u.scanCmd.u.scanRequest.minChnTime = pMac->roam.configParam.nActiveMinChnTime;
+        pCommand->u.scanCmd.u.scanRequest.maxChnTimeBtc = pMac->roam.configParam.nActiveMaxChnTimeBtc;
+        pCommand->u.scanCmd.u.scanRequest.minChnTimeBtc = pMac->roam.configParam.nActiveMinChnTimeBtc;
         pCommand->u.scanCmd.u.scanRequest.scanType = eSIR_ACTIVE_SCAN;
         if(pSession->pCurRoamProfile)
         {
@@ -1478,6 +1629,8 @@ eHalStatus csrScanRequestLostLink3( tpAniSirGlobal pMac, tANI_U32 sessionId )
         pCommand->u.scanCmd.pContext = NULL;
         pCommand->u.scanCmd.u.scanRequest.maxChnTime = pMac->roam.configParam.nActiveMaxChnTime;
         pCommand->u.scanCmd.u.scanRequest.minChnTime = pMac->roam.configParam.nActiveMinChnTime;
+        pCommand->u.scanCmd.u.scanRequest.maxChnTimeBtc = pMac->roam.configParam.nActiveMaxChnTimeBtc;
+        pCommand->u.scanCmd.u.scanRequest.minChnTimeBtc = pMac->roam.configParam.nActiveMinChnTimeBtc;
         pCommand->u.scanCmd.u.scanRequest.scanType = eSIR_ACTIVE_SCAN;
         vos_mem_copy(&pCommand->u.scanCmd.u.scanRequest.bssid, bAddr, sizeof(tCsrBssid));
         //Put to the head of pending queue
@@ -2309,12 +2462,6 @@ eHalStatus csrScanGetResult(tpAniSirGlobal pMac, tCsrScanResultFilter *pFilter, 
                 if(csrLLIsListEmpty(&pRetList->List, LL_ACCESS_NOLOCK))
                 {
                     csrLLInsertTail(&pRetList->List, &pResult->Link, LL_ACCESS_NOLOCK);
-                } else if(pFilter &&
-                     vos_mem_compare(pResult->Result.BssDescriptor.bssId,
-                     pFilter->bssid_hint, VOS_MAC_ADDR_SIZE)) {
-                     /* bssid hint AP should be on head */
-                     csrLLInsertHead(&pRetList->List,
-                             &pResult->Link, LL_ACCESS_NOLOCK);
                 }
                 else
                 {
@@ -2326,18 +2473,7 @@ eHalStatus csrScanGetResult(tpAniSirGlobal pMac, tCsrScanResultFilter *pFilter, 
                     while(pTmpEntry)
                     {
                         pTmpResult = GET_BASE_ADDR( pTmpEntry, tCsrScanResult, Link );
-
-                        /* Skip the bssid hint AP, as it should be on head */
-                        if (pFilter &&
-                           vos_mem_compare(
-                           pTmpResult->Result.BssDescriptor.bssId,
-                           pFilter->bssid_hint, VOS_MAC_ADDR_SIZE)) {
-                            pTmpEntry = csrLLNext(&pRetList->List,
-                                           pTmpEntry, LL_ACCESS_NOLOCK);
-                            continue;
-                        }
-
-                        if (csrIsBetterBss(pMac, pResult, pTmpResult))
+                       if(csrIsBetterBss(pMac, pResult, pTmpResult))
                         {
                             csrLLInsertEntry(&pRetList->List, pTmpEntry, &pResult->Link, LL_ACCESS_NOLOCK);
                             //To indicate we are done
@@ -2720,26 +2856,25 @@ eHalStatus csrScanningStateMsgProcessor( tpAniSirGlobal pMac, void *pMsgBuf )
 	eHalStatus status = eHAL_STATUS_SUCCESS;
 	tSirMbMsg *pMsg = (tSirMbMsg *)pMsgBuf;
 	tSirSmeDisConDoneInd *pDisConDoneInd;
-	tCsrRoamInfo *roam_info;
+	tCsrRoamInfo roamInfo = {0};
 	tCsrRoamSession  *pSession;
 
 	if ((eWNI_SME_SCAN_RSP == pMsg->type) ||
 	    (eWNI_SME_GET_SCANNED_CHANNEL_RSP == pMsg->type)) {
 		status = csrScanSmeScanResponse( pMac, pMsgBuf );
 	} else {
-		roam_info = vos_mem_malloc(sizeof(*roam_info));
-		if (!roam_info)
-			return eHAL_STATUS_FAILED_ALLOC;
 		switch (pMsg->type) {
 		case eWNI_SME_UPPER_LAYER_ASSOC_CNF:
 		{
 			tSirSmeAssocIndToUpperLayerCnf *pUpperLayerAssocCnf;
+			tCsrRoamInfo *pRoamInfo = NULL;
 			tANI_U32 sessionId;
 			eHalStatus status;
 
 			smsLog(pMac, LOG1,
 			       FL("Scanning : ASSOCIATION confirmation can be given to upper layer "));
 
+			pRoamInfo = &roamInfo;
 			pUpperLayerAssocCnf =
 				(tSirSmeAssocIndToUpperLayerCnf *)pMsgBuf;
 			status = csrRoamGetSessionIdFromBSSID( pMac,
@@ -2750,47 +2885,46 @@ eHalStatus csrScanningStateMsgProcessor( tpAniSirGlobal pMac, void *pMsgBuf )
 				smsLog(pMac, LOGE,
 					FL("  session %d not found "),
 					sessionId);
-				vos_mem_free(roam_info);
 				return eHAL_STATUS_FAILURE;
 			}
 				//send the status code as Success
-			roam_info->statusCode = eSIR_SME_SUCCESS;
-			roam_info->u.pConnectedProfile =
+			pRoamInfo->statusCode = eSIR_SME_SUCCESS;
+			pRoamInfo->u.pConnectedProfile =
 				&pSession->connectedProfile;
-			roam_info->staId = (tANI_U8)pUpperLayerAssocCnf->aid;
-			roam_info->rsnIELen =
+			pRoamInfo->staId = (tANI_U8)pUpperLayerAssocCnf->aid;
+			pRoamInfo->rsnIELen =
 				(tANI_U8)pUpperLayerAssocCnf->rsnIE.length;
-			roam_info->prsnIE =
+			pRoamInfo->prsnIE =
 				pUpperLayerAssocCnf->rsnIE.rsnIEdata;
-			roam_info->addIELen =
+			pRoamInfo->addIELen =
 				(tANI_U8)pUpperLayerAssocCnf->addIE.length;
-			roam_info->paddIE =
+			pRoamInfo->paddIE =
 				pUpperLayerAssocCnf->addIE.addIEdata;
-			vos_mem_copy(roam_info->peerMac,
+			vos_mem_copy(pRoamInfo->peerMac,
 				     pUpperLayerAssocCnf->peerMacAddr,
 				     sizeof(tSirMacAddr));
-			vos_mem_copy(&roam_info->bssid,
+			vos_mem_copy(&pRoamInfo->bssid,
 				     pUpperLayerAssocCnf->bssId,
 				     sizeof(tCsrBssid));
-			roam_info->wmmEnabledSta =
+			pRoamInfo->wmmEnabledSta =
 				pUpperLayerAssocCnf->wmmEnabledSta;
-			if (CSR_IS_INFRA_AP(roam_info->u.pConnectedProfile)) {
+			if (CSR_IS_INFRA_AP(pRoamInfo->u.pConnectedProfile)) {
 				pMac->roam.roamSession[sessionId].connectState =
 					eCSR_ASSOC_STATE_TYPE_INFRA_CONNECTED;
-				roam_info->fReassocReq =
+				pRoamInfo->fReassocReq =
 					pUpperLayerAssocCnf->reassocReq;
 				status = csrRoamCallCallback(pMac, sessionId,
-					roam_info, 0,
+					pRoamInfo, 0,
 					eCSR_ROAM_INFRA_IND,
 					eCSR_ROAM_RESULT_INFRA_ASSOCIATION_CNF);
 			}
-			if(CSR_IS_WDS_AP( roam_info->u.pConnectedProfile)) {
+			if(CSR_IS_WDS_AP( pRoamInfo->u.pConnectedProfile)) {
 				vos_sleep( 100 );
 				pMac->roam.roamSession[sessionId].connectState =
 					//Sta
 					eCSR_ASSOC_STATE_TYPE_WDS_CONNECTED;
 				status = csrRoamCallCallback(pMac,
-					sessionId, roam_info, 0,
+					sessionId, pRoamInfo, 0,
 					eCSR_ROAM_WDS_IND,
 					//Sta
 					eCSR_ROAM_RESULT_WDS_ASSOCIATION_IND);
@@ -2803,28 +2937,24 @@ eHalStatus csrScanningStateMsgProcessor( tpAniSirGlobal pMac, void *pMsgBuf )
 			smsLog( pMac, LOG1,
 				FL("eWNI_SME_DISCONNECT_DONE_IND RC:%d"),
 				pDisConDoneInd->reasonCode);
-			pSession = CSR_GET_SESSION(pMac,
-					pDisConDoneInd->sessionId);
-			if (!pSession) {
-				smsLog(pMac, LOGE, FL("Invalid session"));
-				vos_mem_free(roam_info);
-				return eHAL_STATUS_FAILURE;
-			}
 			if (CSR_IS_SESSION_VALID(pMac,
 				pDisConDoneInd->sessionId))
 			{
-				roam_info->reasonCode =
+				roamInfo.reasonCode =
 					pDisConDoneInd->reasonCode;
-				roam_info->statusCode =
+				roamInfo.statusCode =
 					eSIR_SME_STA_DISASSOCIATED;
-				vos_mem_copy(roam_info->peerMac,
+				vos_mem_copy(roamInfo.peerMac,
 					pDisConDoneInd->peerMacAddr,
 					sizeof(tSirMacAddr));
 				status = csrRoamCallCallback(pMac,
 					pDisConDoneInd->sessionId,
-					roam_info, 0,
+					&roamInfo, 0,
 					eCSR_ROAM_LOSTLINK,
 					eCSR_ROAM_RESULT_DISASSOC_IND);
+
+				pSession = CSR_GET_SESSION(pMac,
+						pDisConDoneInd->sessionId);
 
 				/*
 				 * Update the previous state if
@@ -2832,8 +2962,9 @@ eHalStatus csrScanningStateMsgProcessor( tpAniSirGlobal pMac, void *pMsgBuf )
 				 * as we are disconnected and
 				 * currunt state is scanning
 				 */
-				if (!CSR_IS_INFRA_AP(
-				    &pSession->connectedProfile))
+				if (pSession &&
+				   !CSR_IS_INFRA_AP(
+				   &pSession->connectedProfile))
 					pMac->roam.prev_state[
 						pDisConDoneInd->sessionId] =
 						eCSR_ROAMING_STATE_IDLE;
@@ -3177,17 +3308,8 @@ static void csrMoveTempScanResultsToMainList(tpAniSirGlobal pMac,
     tDot11fBeaconIEs *pIesLocal = NULL;
     tAniSSID tmpSsid;
     v_TIME_t timer=0;
-    bool temp_bss_cnt_exceed_max = false;
 
     tmpSsid.length = 0;
-    /*
-     * If tempScanResults count is greater than the max count flush all the
-     * main list scan entry.
-     */
-    if (csrLLCount(&pMac->scan.tempScanResults) >= pMac->scan.nBssLimit) {
-        temp_bss_cnt_exceed_max = true;
-        csrLLScanPurgeResult(pMac, &pMac->scan.scanResultList);
-    }
 
     // remove the BSS descriptions from temporary list
     while ((pEntry = csrLLRemoveTail(&pMac->scan.tempScanResults,
@@ -3199,14 +3321,6 @@ static void csrMoveTempScanResultsToMainList(tpAniSirGlobal pMac,
                       MAC_ADDR_ARRAY(pBssDescription->Result.BssDescriptor.bssId),
                       pBssDescription->Result.BssDescriptor.channelId,
                 pBssDescription->Result.BssDescriptor.rssi * (-1) );
-        if (temp_bss_cnt_exceed_max && CSR_SCAN_IS_OVER_BSS_LIMIT(pMac) &&
-            !( eCsrScanGetLfrResult == reason )) {
-              smsLog(pMac, LOG1,
-                     FL("received tempScanResults greater than the max count and we have already added max %d AP during this scan so drop this"),
-                     pMac->scan.nBssLimit);
-              csrFreeScanResultEntry(pMac, pBssDescription);
-              continue;
-        }
 
         //At this time, pBssDescription->Result.pvIes may be NULL
         pIesLocal = (tDot11fBeaconIEs *)( pBssDescription->Result.pvIes );
@@ -3225,7 +3339,7 @@ static void csrMoveTempScanResultsToMainList(tpAniSirGlobal pMac,
           )
         {
             smsLog(pMac, LOG1, FL("########## BSS Limit reached ###########"));
-            csr_purge_scan_result(pMac);
+            csr_purge_old_scan_results(pMac);
         }
         // check for duplicate scan results
         if ( !fDupBss )
@@ -3331,62 +3445,47 @@ end:
 }
 
 /**
- * csr_purge_scan_results() - This function removes scan entry based
- * on RSSI or AGE
+ * csr_purge_old_scan_results() - This function removes old scan entries
  * @mac_ctx: pointer to Global MAC structure
  *
- * This function removes scan entry based on RSSI or AGE.
- * If an scan entry with RSSI less than CSR_PURGE_RSSI_THRESHOLD,
- * the scan entry is removed else oldest entry is removed.
+ * This function removes old scan entries
  *
  * Return: None
  */
 
-void csr_purge_scan_result(tpAniSirGlobal mac_ctx)
+void csr_purge_old_scan_results(tpAniSirGlobal mac_ctx)
 {
 	tListElem *pentry, *tmp_entry;
-	tCsrScanResult *presult, *oldest_bss = NULL, *weakest_bss = NULL;
-	v_TIME_t oldest_entry = 0;
-	v_TIME_t curr_time = vos_timer_get_system_time();
-	tANI_S8 weakest_rssi = 0;
+	tCsrScanResult *presult, *oldest_bss = NULL;
+    v_TIME_t oldest_entry = 0;
+    v_TIME_t curr_time = vos_timer_get_system_time();
 
 	csrLLLock(&mac_ctx->scan.scanResultList);
 	pentry = csrLLPeekHead(&mac_ctx->scan.scanResultList, LL_ACCESS_NOLOCK);
-	while (pentry) {
+	while(pentry)
+	{
 		tmp_entry = csrLLNext(&mac_ctx->scan.scanResultList, pentry,
 			LL_ACCESS_NOLOCK);
 		presult = GET_BASE_ADDR(pentry, tCsrScanResult, Link);
-		if ((curr_time -
-		   presult->Result.BssDescriptor.nReceivedTime) >
-		   oldest_entry) {
+		if((curr_time - presult->Result.BssDescriptor.nReceivedTime) >
+		    oldest_entry) {
 			oldest_entry = curr_time -
 				presult->Result.BssDescriptor.nReceivedTime;
 			oldest_bss = presult;
 		}
-		if (presult->Result.BssDescriptor.rssi < weakest_rssi) {
-			weakest_rssi = presult->Result.BssDescriptor.rssi;
-			weakest_bss = presult;
-		}
 		pentry = tmp_entry;
 	}
 	if (oldest_bss) {
-		tCsrScanResult *bss_to_remove;
-
-		if (weakest_rssi < CSR_PURGE_RSSI_THRESHOLD)
-			bss_to_remove = weakest_bss;
-		else
-			bss_to_remove = oldest_bss;
 		/* Free the old BSS Entries */
-		if (csrLLRemoveEntry(&mac_ctx->scan.scanResultList,
-		   &bss_to_remove->Link, LL_ACCESS_NOLOCK)) {
+		if(csrLLRemoveEntry(&mac_ctx->scan.scanResultList,
+		   &oldest_bss->Link, LL_ACCESS_NOLOCK)) {
 			smsLog(mac_ctx, LOG1,
-				FL("BSSID: "MAC_ADDRESS_STR" Removed, time delta (%lu) RSSI %d"),
-				MAC_ADDR_ARRAY(
-				bss_to_remove->Result.BssDescriptor.bssId),
+				FL("Current time delta (%lu) of BSSID to be removed" MAC_ADDRESS_STR),
 				(curr_time -
-				bss_to_remove->Result.BssDescriptor.nReceivedTime),
-				bss_to_remove->Result.BssDescriptor.rssi);
-			csrFreeScanResultEntry(mac_ctx, bss_to_remove);
+				oldest_bss->Result.BssDescriptor.nReceivedTime),
+				MAC_ADDR_ARRAY(
+				oldest_bss->Result.BssDescriptor.bssId));
+			csrFreeScanResultEntry(mac_ctx, oldest_bss);
 		}
 	}
 	csrLLUnlock(&mac_ctx->scan.scanResultList);
@@ -4287,12 +4386,7 @@ tANI_BOOLEAN csrLearnCountryInformation( tpAniSirGlobal pMac, tSirBssDescription
     tANI_BOOLEAN useVoting = eANI_BOOLEAN_FALSE;
 
     if (VOS_STA_SAP_MODE == vos_get_conparam ())
-    {
-        if (vos_active_session_exists (VOS_STA_SAP_MODE))
-        {
-            return eHAL_STATUS_SUCCESS;
-        }
-    }
+        return eHAL_STATUS_SUCCESS;
 
     if ((NULL == pSirBssDesc) && (NULL == pIes))
         useVoting = eANI_BOOLEAN_TRUE;
@@ -5116,6 +5210,9 @@ static tANI_BOOLEAN csrScanProcessScanResults( tpAniSirGlobal pMac, tSmeCmd *pCo
     eHalStatus status;
     tANI_U32 cbScanResult = GET_FIELD_OFFSET( tSirSmeScanRsp, bssDescription )
                             + sizeof(tSirBssDescription);    //We need at least one CB
+    tpCsrNeighborRoamControlInfo pNeighborRoamInfo =
+                              &pMac->roam.neighborRoamInfo[pScanRsp->sessionId];
+
     /*
      * Don't consider the scan rsp to be valid if the status code is Scan
      * Failure.  Scan Failure is returned when the scan could not find anything.
@@ -5273,6 +5370,46 @@ static tANI_BOOLEAN csrScanProcessScanResults( tpAniSirGlobal pMac, tSmeCmd *pCo
         pMac->scan.defer_update_channel_list = false;
     }
 
+#ifdef WLAN_AP_STA_CONCURRENCY
+    if (pMac->fScanOffload)
+        return fRet;
+
+    if (!csrLLIsListEmpty( &pMac->scan.scanCmdPendingList, LL_ACCESS_LOCK ))
+    {
+        /* Pending scan commands in the list because the previous scan command
+         * was split into a scan command on one channel + a scan command for all
+         * remaining channels.
+         *
+         * Start timer to trigger processing of the next scan command.
+         * NOTE for LFR:
+         * Do not split scans if no concurrent infra connections are
+         * active and if the scan is a BG scan triggered by LFR (OR)
+         * any scan if LFR is in the middle of a BG scan. Splitting
+         * the scan is delaying the time it takes for LFR to find
+         * candidates and resulting in disconnects.
+         */
+        if ((csrIsStaSessionConnected(pMac) &&
+#ifdef FEATURE_WLAN_LFR
+            (csrIsConcurrentInfraConnected(pMac) ||
+            ((pCommand->u.scanCmd.reason != eCsrScanBgScan) &&
+            (pNeighborRoamInfo->neighborRoamState !=
+                       eCSR_NEIGHBOR_ROAM_STATE_CFG_CHAN_LIST_SCAN))) &&
+#endif
+            (pCommand->u.scanCmd.u.scanRequest.p2pSearch != 1)) ||
+            (csrIsP2pOrSapSessionConnected(pMac)))
+        {
+            /* if active connected sessions present then continue to split scan
+             * with specified interval between consecutive scans */
+            csrSetDefaultScanTiming(pMac, pCommand->u.scanCmd.u.scanRequest.scanType, &(pCommand->u.scanCmd.u.scanRequest));
+            vos_timer_start(&pMac->scan.hTimerStaApConcTimer,
+                pCommand->u.scanCmd.u.scanRequest.restTime);
+        } else {
+            /* if no connected sessions present then initiate next scan command immediately */
+            /* minimum timer granularity is 10ms */
+            vos_timer_start(&pMac->scan.hTimerStaApConcTimer, 10);
+        }
+    }
+#endif
     return (fRet);
 }
 
@@ -5461,11 +5598,6 @@ eHalStatus csrScanSmeScanResponse( tpAniSirGlobal pMac, void *pMsgBuf )
                 smsLog( pMac, LOGE, "CSR: Unable to store scan results for PNO" );
                 status = eHAL_STATUS_FAILURE;
             }
-            else {
-                /* Purge the scan results based on Aging */
-                if (pMac->scan.scanResultCfgAgingTime)
-                    csrPurgeScanResultByAge(pMac);
-            }
         }
 #endif
         else
@@ -5481,11 +5613,6 @@ eHalStatus csrScanSmeScanResponse( tpAniSirGlobal pMac, void *pMsgBuf )
                                                 pScanRsp->sessionId))) {
             smsLog( pMac, LOGE, "CSR: Unable to store scan results for PNO" );
             status = eHAL_STATUS_FAILURE;
-        }
-        else {
-            /* Purge the scan results based on Aging */
-            if (pMac->scan.scanResultCfgAgingTime)
-                csrPurgeScanResultByAge(pMac);
         }
     }
 #endif
@@ -5630,6 +5757,9 @@ tANI_BOOLEAN csrScanAgeOutBss(tpAniSirGlobal pMac, tCsrScanResult *pResult)
     }
     else
     {
+        smsLog(pMac, LOGW, "Aging out BSS "MAC_ADDRESS_STR" Channel %d",
+               MAC_ADDR_ARRAY(pResult->Result.BssDescriptor.bssId),
+               pResult->Result.BssDescriptor.channelId);
         //No need to hold the spin lock because caller should hold the lock for pMac->scan.scanResultList
         if(csrLLRemoveEntry(&pMac->scan.scanResultList, &pResult->Link,
                                  LL_ACCESS_NOLOCK))
@@ -5710,8 +5840,7 @@ eHalStatus csrSendMBScanReq( tpAniSirGlobal pMac, tANI_U16 sessionId,
 
     msgLen = (tANI_U16)(sizeof( tSirSmeScanReq ) - sizeof( pMsg->channelList.channelNumber ) +
                         ( sizeof( pMsg->channelList.channelNumber ) * pScanReq->ChannelInfo.numOfChannels )) +
-                   ( pScanReq->uIEFieldLen ) +
-                   pScanReq->num_vendor_oui * sizeof(struct vendor_oui);
+                   ( pScanReq->uIEFieldLen ) ;
 
     pMsg = vos_mem_malloc(msgLen);
     if ( NULL == pMsg )
@@ -5834,7 +5963,8 @@ eHalStatus csrSendMBScanReq( tpAniSirGlobal pMac, tANI_U16 sessionId,
 
             pMsg->minChannelTime = pal_cpu_to_be32(minChnTime);
             pMsg->maxChannelTime = pal_cpu_to_be32(maxChnTime);
-
+            pMsg->minChannelTimeBtc = pMac->roam.configParam.nActiveMinChnTimeBtc;
+            pMsg->maxChannelTimeBtc = pMac->roam.configParam.nActiveMaxChnTimeBtc;
             //hidden SSID option
             pMsg->hiddenSsid = pScanReqParam->hiddenSsid;
             /* maximum rest time */
@@ -5873,36 +6003,6 @@ eHalStatus csrSendMBScanReq( tpAniSirGlobal pMac, tANI_U16 sessionId,
             if (pScanReq->requestType == eCSR_SCAN_HO_BG_SCAN)
             {
                 pMsg->backgroundScanMode = eSIR_ROAMING_SCAN;
-            }
-
-            pMsg->enable_scan_randomization =
-                                       pScanReq->enable_scan_randomization;
-            if (pMsg->enable_scan_randomization) {
-                vos_mem_copy(pMsg->mac_addr, pScanReq->mac_addr,
-                             VOS_MAC_ADDR_SIZE);
-                vos_mem_copy(pMsg->mac_addr_mask, pScanReq->mac_addr_mask,
-                             VOS_MAC_ADDR_SIZE);
-            }
-
-            pMsg->ie_whitelist = pScanReq->ie_whitelist;
-            if (pMsg->ie_whitelist)
-                vos_mem_copy(pMsg->probe_req_ie_bitmap,
-                             pScanReq->probe_req_ie_bitmap,
-                             PROBE_REQ_BITMAP_LEN * sizeof(uint32_t));
-            pMsg->num_vendor_oui = pScanReq->num_vendor_oui;
-            pMsg->oui_field_len = pScanReq->num_vendor_oui *
-                                  sizeof(struct vendor_oui);
-            pMsg->oui_field_offset = (tANI_U16)(sizeof( tSirSmeScanReq ) -
-                                   sizeof( pMsg->channelList.channelNumber ) +
-                                   (sizeof( pMsg->channelList.channelNumber ) *
-                                   pScanReq->ChannelInfo.numOfChannels )) +
-                                   pScanReq->uIEFieldLen;
-
-            if (pScanReq->num_vendor_oui != 0)
-            {
-                vos_mem_copy((tANI_U8 *)pMsg + pMsg->oui_field_offset,
-                             (uint8_t*)(pScanReq->voui),
-                             pMsg->oui_field_len);
             }
 
         }while(0);
@@ -6385,7 +6485,6 @@ eHalStatus csrScanCopyRequest(tpAniSirGlobal pMac, tCsrScanRequest *pDstReq, tCs
             pDstReq->pIEField = NULL;
             pDstReq->ChannelInfo.ChannelList = NULL;
             pDstReq->SSIDs.SSIDList = NULL;
-            pDstReq->voui = NULL;
 
             if(pSrcReq->uIEFieldLen == 0)
             {
@@ -6456,6 +6555,7 @@ eHalStatus csrScanCopyRequest(tpAniSirGlobal pMac, tCsrScanRequest *pDstReq, tCs
                                 &unsafe_chan_cnt,
                                 sizeof(unsafe_chan));
 
+
                         for ( index = 0; index < pSrcReq->ChannelInfo.numOfChannels ; index++ )
                         {
                             /* Allow scan on valid channels only.
@@ -6469,7 +6569,7 @@ eHalStatus csrScanCopyRequest(tpAniSirGlobal pMac, tCsrScanRequest *pDstReq, tCs
                                ((eCSR_SCAN_P2P_DISCOVERY == pSrcReq->requestType) &&
                                 CSR_IS_SOCIAL_CHANNEL(pSrcReq->ChannelInfo.ChannelList[index]))))
                             {
-                                if( ((pSrcReq->skipDfsChnlInP2pSearch || pMac->sme.miracast_value ||
+                                if( ((pSrcReq->skipDfsChnlInP2pSearch ||
                                     skip_dfs_chnl) &&
                                     (NV_CHANNEL_DFS == vos_nv_getChannelEnabledState(pSrcReq->ChannelInfo.ChannelList[index])) )
 #ifdef FEATURE_WLAN_LFR
@@ -6525,19 +6625,7 @@ eHalStatus csrScanCopyRequest(tpAniSirGlobal pMac, tCsrScanRequest *pDstReq, tCs
                                             break;
                                         }
                                     }
-                                    if (is_unsafe_chan &&
-                                       ((CSR_IS_CHANNEL_24GHZ(
-                                                    pSrcReq->ChannelInfo.
-                                                    ChannelList[index]) &&
-                                        pMac->roam.configParam.sta_roam_policy.
-                                              sap_operating_band ==
-                                              eCSR_BAND_24) ||
-                                        (CSR_IS_CHANNEL_5GHZ(
-                                                    pSrcReq->ChannelInfo.
-                                                    ChannelList[index]) &&
-                                         pMac->roam.configParam.sta_roam_policy.
-                                              sap_operating_band ==
-                                              eCSR_BAND_5G))) {
+                                    if (is_unsafe_chan) {
                                         smsLog(pMac, LOG2,
                                             FL("ignoring unsafe channel %d"),
                                             pSrcReq->ChannelInfo.
@@ -6545,10 +6633,6 @@ eHalStatus csrScanCopyRequest(tpAniSirGlobal pMac, tCsrScanRequest *pDstReq, tCs
                                         continue;
                                     }
                                 }
-#ifdef FEATURE_WLAN_DISABLE_CHANNEL_SWITCH
-                                if (!vos_is_chan_ok_for_dnbs(pSrcReq->ChannelInfo.ChannelList[index]))
-                                    continue;
-#endif
 
                                 pDstReq->ChannelInfo.ChannelList[new_index] =
                                     pSrcReq->ChannelInfo.ChannelList[index];
@@ -6631,35 +6715,6 @@ eHalStatus csrScanCopyRequest(tpAniSirGlobal pMac, tCsrScanRequest *pDstReq, tCs
             pDstReq->p2pSearch = pSrcReq->p2pSearch;
             pDstReq->skipDfsChnlInP2pSearch = pSrcReq->skipDfsChnlInP2pSearch;
 
-            if (pSrcReq->num_vendor_oui == 0)
-            {
-                pDstReq->num_vendor_oui = 0;
-                pDstReq->voui = NULL;
-            }
-            else
-            {
-                pDstReq->voui = vos_mem_malloc(pSrcReq->num_vendor_oui *
-                                         sizeof(*pDstReq->voui));
-                if (NULL == pDstReq->voui)
-                        status = eHAL_STATUS_FAILURE;
-                else
-                        status = eHAL_STATUS_SUCCESS;
-
-                if (HAL_STATUS_SUCCESS(status))
-                {
-                    pDstReq->num_vendor_oui = pSrcReq->num_vendor_oui;
-                    vos_mem_copy(pDstReq->voui,
-                                 pSrcReq->voui,
-                                 pSrcReq->num_vendor_oui *
-                                 sizeof(*pDstReq->voui));
-                }
-                else
-                {
-                    pDstReq->num_vendor_oui = 0;
-                    smsLog(pMac, LOGE, FL("No memory for voui"));
-                    break;
-                }
-            }
         }
     }while(0);
 
@@ -6694,13 +6749,6 @@ eHalStatus csrScanFreeRequest(tpAniSirGlobal pMac, tCsrScanRequest *pReq)
     }
     pReq->SSIDs.numOfSSIDs = 0;
 
-    if(pReq->voui)
-    {
-        vos_mem_free(pReq->voui);
-        pReq->voui = NULL;
-    }
-    pReq->num_vendor_oui = 0;
-
     return eHAL_STATUS_SUCCESS;
 }
 
@@ -6710,19 +6758,14 @@ void csrScanCallCallback(tpAniSirGlobal pMac, tSmeCmd *pCommand, eCsrScanStatus 
     if(pCommand->u.scanCmd.callback)
     {
         if (pCommand->u.scanCmd.abort_scan_indication) {
-             if ((pCommand->u.scanCmd.reason != eCsrScanForSsid) ||
-                 (scanStatus != eCSR_SCAN_SUCCESS)) {
-                 smsLog( pMac, LOG1, FL("scanDone due to abort"));
-                 scanStatus = eCSR_SCAN_ABORT;
-             }
+             smsLog(pMac, LOG1, FL("scanDone due to abort"));
+             scanStatus = eCSR_SCAN_ABORT;
         }
         pCommand->u.scanCmd.callback(pMac, pCommand->u.scanCmd.pContext,
                                      pCommand->sessionId,
                                      pCommand->u.scanCmd.scanID, scanStatus);
     } else {
-        smsLog(pMac, LOG2,
-               FL("Callback NULL cmd reason %d"),
-               pCommand->u.scanCmd.reason);
+        smsLog( pMac, LOG2, "%s:%d - Callback NULL!!!", __func__, __LINE__);
     }
 }
 
@@ -6766,6 +6809,145 @@ void csrScanGetResultTimerHandler(void *pv)
     vos_timer_start(&pMac->scan.hTimerGetResult, CSR_SCAN_GET_RESULT_INTERVAL/VOS_TIMER_TO_MS_UNIT);
 }
 
+#ifdef WLAN_AP_STA_CONCURRENCY
+static void csrStaApConcTimerHandler(void *pv)
+{
+    tpAniSirGlobal pMac = PMAC_STRUCT( pv );
+    tListElem *pEntry;
+    tSmeCmd *pScanCmd;
+    tANI_U32 sessionId = CSR_SESSION_ID_INVALID;
+
+    csrLLLock(&pMac->scan.scanCmdPendingList);
+
+    if ( NULL != ( pEntry = csrLLPeekHead( &pMac->scan.scanCmdPendingList, LL_ACCESS_NOLOCK) ) )
+    {
+        tCsrScanRequest scanReq;
+        tSmeCmd *pSendScanCmd = NULL;
+        tANI_U8 numChn = 0;
+        tANI_U8 nNumChanCombinedConc = 0;
+        tANI_U8 i, j;
+        tCsrChannelInfo *pChnInfo = &scanReq.ChannelInfo;
+        tANI_U8    channelToScan[WNI_CFG_VALID_CHANNEL_LIST_LEN];
+        eHalStatus status;
+
+        pScanCmd = GET_BASE_ADDR( pEntry, tSmeCmd, Link );
+        numChn = pScanCmd->u.scanCmd.u.scanRequest.ChannelInfo.numOfChannels;
+        sessionId = pScanCmd->sessionId;
+
+        /* if any session is connected and the number of channels to scan is
+         * greater than 1 then split the scan into multiple scan operations
+         * on each individual channel else continue to perform scan on all
+         * specified channels */
+
+        /* split scan if number of channels to scan is greater than 1 and
+         * any one of the following:
+         * - STA session is connected and the scan is not a P2P search
+         * - any P2P session is connected
+         * Do not split scans if no concurrent infra connections are
+         * active and if the scan is a BG scan triggered by LFR (OR)
+         * any scan if LFR is in the middle of a BG scan. Splitting
+         * the scan is delaying the time it takes for LFR to find
+         * candidates and resulting in disconnects.
+         */
+
+        if((csrIsStaSessionConnected(pMac) &&
+           !csrIsP2pOrSapSessionConnected(pMac)))
+        {
+           nNumChanCombinedConc = pMac->roam.configParam.nNumStaChanCombinedConc;
+        }
+        else if(csrIsP2pOrSapSessionConnected(pMac))
+        {
+           nNumChanCombinedConc = pMac->roam.configParam.nNumP2PChanCombinedConc;
+        }
+
+        if ( (numChn > nNumChanCombinedConc) &&
+                ((csrIsStaSessionConnected(pMac) &&
+#ifdef FEATURE_WLAN_LFR
+                  (csrIsConcurrentInfraConnected(pMac) ||
+                   ((pScanCmd->u.scanCmd.reason != eCsrScanBgScan) &&
+                    (pMac->roam.neighborRoamInfo[sessionId].neighborRoamState !=
+                     eCSR_NEIGHBOR_ROAM_STATE_CFG_CHAN_LIST_SCAN))) &&
+#endif
+                  (pScanCmd->u.scanCmd.u.scanRequest.p2pSearch != 1)) ||
+              (csrIsP2pOrSapSessionConnected(pMac))))
+        {
+             vos_mem_set(&scanReq, sizeof(tCsrScanRequest), 0);
+
+             pSendScanCmd = csrGetCommandBuffer(pMac); //optimize this to use 2 command buffer only
+             if (!pSendScanCmd)
+             {
+                 smsLog( pMac, LOGE, FL(" Failed to get Queue command buffer") );
+                 csrLLUnlock(&pMac->scan.scanCmdPendingList);
+                 return;
+             }
+             pSendScanCmd->command = pScanCmd->command;
+             pSendScanCmd->sessionId = pScanCmd->sessionId;
+             pSendScanCmd->u.scanCmd.callback = NULL;
+             pSendScanCmd->u.scanCmd.pContext = pScanCmd->u.scanCmd.pContext;
+             pSendScanCmd->u.scanCmd.reason = pScanCmd->u.scanCmd.reason;
+             pSendScanCmd->u.scanCmd.scanID = pMac->scan.nextScanID++; //let it wrap around
+
+             /* First copy all the parameters to local variable of scan request */
+             csrScanCopyRequest(pMac, &scanReq, &pScanCmd->u.scanCmd.u.scanRequest);
+
+             /* Now modify the elements of local var scan request required to be modified for split scan */
+             if(scanReq.ChannelInfo.ChannelList != NULL)
+             {
+                 vos_mem_free(scanReq.ChannelInfo.ChannelList);
+                 scanReq.ChannelInfo.ChannelList = NULL;
+             }
+
+             pChnInfo->numOfChannels = nNumChanCombinedConc;
+             vos_mem_copy(&channelToScan[0],
+                          &pScanCmd->u.scanCmd.u.scanRequest.ChannelInfo.ChannelList[0],
+                          pChnInfo->numOfChannels * sizeof(tANI_U8));//just send one channel
+             pChnInfo->ChannelList = &channelToScan[0];
+
+             for (i = 0, j = nNumChanCombinedConc; i < (numChn-nNumChanCombinedConc); i++, j++)
+             {
+                 pScanCmd->u.scanCmd.u.scanRequest.ChannelInfo.ChannelList[i] =
+                 pScanCmd->u.scanCmd.u.scanRequest.ChannelInfo.ChannelList[j]; //Move all the channels one step
+             }
+
+             pScanCmd->u.scanCmd.u.scanRequest.ChannelInfo.numOfChannels = numChn - nNumChanCombinedConc; //reduce outstanding # of channels to be scanned
+
+             scanReq.BSSType = eCSR_BSS_TYPE_ANY;
+             //Use concurrency values for min/maxChnTime.
+             csrSetDefaultScanTiming(pMac, scanReq.scanType, &scanReq);
+
+             status = csrScanCopyRequest(pMac, &pSendScanCmd->u.scanCmd.u.scanRequest, &scanReq);
+             if(!HAL_STATUS_SUCCESS(status))
+             {
+                 smsLog( pMac, LOGE, FL(" Failed to get copy csrScanRequest = %d"), status );
+                 csrLLUnlock(&pMac->scan.scanCmdPendingList);
+                 return;
+             }
+             /* Clean the local scan variable */
+             scanReq.ChannelInfo.ChannelList = NULL;
+             scanReq.ChannelInfo.numOfChannels = 0;
+             csrScanFreeRequest(pMac, &scanReq);
+        }
+        else
+        {
+             /* no active connected session present or numChn == 1
+              * scan all remaining channels */
+             pSendScanCmd = pScanCmd;
+             //remove this command from pending list
+             if (csrLLRemoveHead( &pMac->scan.scanCmdPendingList, LL_ACCESS_NOLOCK) == NULL)
+             { //In case between PeekHead and here, the entry got removed by another thread.
+                 smsLog( pMac, LOGE, FL(" Failed to remove entry from scanCmdPendingList"));
+             }
+
+        }
+        csrQueueSmeCommand(pMac, pSendScanCmd, eANI_BOOLEAN_FALSE);
+
+    }
+
+    csrLLUnlock(&pMac->scan.scanCmdPendingList);
+
+}
+#endif
+
 static void csrPurgeScanResultByAge(void *pv)
 {
     tpAniSirGlobal pMac = PMAC_STRUCT( pv );
@@ -6787,10 +6969,8 @@ static void csrPurgeScanResultByAge(void *pv)
 
         if((curTime - pResult->Result.BssDescriptor.nReceivedTime) > ageOutTime)
         {
-            smsLog(pMac, LOG1,
-                   FL("age out for BSSID" MAC_ADDRESS_STR" Channel %d"),
-                   MAC_ADDR_ARRAY(pResult->Result.BssDescriptor.bssId),
-                   pResult->Result.BssDescriptor.channelId);
+            smsLog(pMac, LOG1, FL("age out due to time out for BSSID" MAC_ADDRESS_STR),
+                           MAC_ADDR_ARRAY(pResult->Result.BssDescriptor.bssId));
             csrScanAgeOutBss(pMac, pResult);
         }
         pEntry = tmpEntry;
@@ -7423,39 +7603,7 @@ eHalStatus csrScanGetBKIDCandidateList(tpAniSirGlobal pMac, tANI_U32 sessionId,
 }
 #endif /* FEATURE_WLAN_WAPI */
 
-/**
- * csr_ssid_scan_done_callback() - Callback to indicate
- *                            scan is done for ssid scan
- * @halHandle: handle to hal
- * @context: SSID scan context
- * @scanId: Scan id for the scheduled scan
- * @status: scan done status
- *
- * Return - eHalStatus
- */
-static eHalStatus csr_ssid_scan_done_callback(tHalHandle halHandle,
-					      void *context,
-					      tANI_U8 sessionId,
-					      tANI_U32 scanId,
-					      eCsrScanStatus status)
-{
-	struct csr_scan_for_ssid_context *scan_context =
-		(struct csr_scan_for_ssid_context *)context;
 
-	if (NULL == scan_context) {
-		VOS_TRACE(VOS_MODULE_ID_SME, VOS_TRACE_LEVEL_ERROR,
-				FL("scan for ssid context not found"));
-		return eHAL_STATUS_FAILURE;
-	}
-
-	if (eCSR_SCAN_ABORT == status)
-		csrRoamCallCallback(scan_context->pMac, scan_context->sessionId,
-				NULL, scan_context->roamId,
-				eCSR_ROAM_ASSOCIATION_FAILURE,
-				eCSR_ROAM_RESULT_SCAN_FOR_SSID_FAILURE);
-	vos_mem_free(scan_context);
-	return eHAL_STATUS_SUCCESS;
-}
 
 //This function is usually used for BSSs that suppresses SSID so the profile
 //shall have one and only one SSID
@@ -7468,7 +7616,6 @@ eHalStatus csrScanForSSID(tpAniSirGlobal pMac, tANI_U32 sessionId, tCsrRoamProfi
     tANI_U32 numSsid = pProfile->SSIDs.numOfSSIDs;
     tpCsrNeighborRoamControlInfo pNeighborRoamInfo =
                               &pMac->roam.neighborRoamInfo[sessionId];
-    struct csr_scan_for_ssid_context *context;
 
     smsLog(pMac, LOG2, FL("called"));
     //For WDS, we use the index 0. There must be at least one in there
@@ -7496,23 +7643,13 @@ eHalStatus csrScanForSSID(tpAniSirGlobal pMac, tANI_U32 sessionId, tCsrRoamProfi
             {
                 status = csrRoamCopyProfile(pMac, pScanCmd->u.scanCmd.pToRoamProfile, pProfile);
             }
-            context = vos_mem_malloc(sizeof(*context));
-            if (NULL == context)
-            {
-                smsLog(pMac, LOGE,
-                       "Failed to allocate memory for ssid scan context");
-                status = eHAL_STATUS_FAILED_ALLOC;
-            }
             if(!HAL_STATUS_SUCCESS(status))
                 break;
-            context->pMac = pMac;
-            context->sessionId = sessionId;
-            context->roamId = roamId;
             pScanCmd->u.scanCmd.roamId = roamId;
             pScanCmd->command = eSmeCommandScan;
             pScanCmd->sessionId = (tANI_U8)sessionId;
-            pScanCmd->u.scanCmd.callback = csr_ssid_scan_done_callback;
-            pScanCmd->u.scanCmd.pContext = context;
+            pScanCmd->u.scanCmd.callback = NULL;
+            pScanCmd->u.scanCmd.pContext = NULL;
             pScanCmd->u.scanCmd.reason = eCsrScanForSsid;//Need to check: might need a new reason for SSID scan for LFR during multisession with p2p
             pScanCmd->u.scanCmd.scanID = pMac->scan.nextScanID++; //let it wrap around
             vos_mem_set(&pScanCmd->u.scanCmd.u.scanRequest, sizeof(tCsrScanRequest), 0);
@@ -7574,6 +7711,10 @@ eHalStatus csrScanForSSID(tpAniSirGlobal pMac, tANI_U32 sessionId, tCsrRoamProfi
                  pScanCmd->u.scanCmd.u.scanRequest.minChnTime =
                                    pMac->roam.configParam.nActiveMinChnTime;
             }
+            pScanCmd->u.scanCmd.u.scanRequest.maxChnTimeBtc =
+                                   pMac->roam.configParam.nActiveMaxChnTimeBtc;
+            pScanCmd->u.scanCmd.u.scanRequest.minChnTimeBtc =
+                                   pMac->roam.configParam.nActiveMinChnTimeBtc;
             if(pProfile->BSSIDs.numOfBSSIDs == 1)
             {
                 vos_mem_copy(pScanCmd->u.scanCmd.u.scanRequest.bssid,
@@ -8513,13 +8654,6 @@ eHalStatus csrScanSavePreferredNetworkFound(tpAniSirGlobal pMac,
           (SIR_MAC_HDR_LEN_3A + SIR_MAC_B_PR_SSID_OFFSET);
    }
 
-   if (uLen > (UINT_MAX - sizeof(tCsrScanResult))) {
-       smsLog(pMac, LOGE,
-              FL("Incorrect len: %d, may leads to int overflow, uLen %d"),
-              pPrefNetworkFoundInd->frameLength, uLen);
-       vos_mem_free(pParsedFrame);
-       return eHAL_STATUS_FAILURE;
-   }
    pScanResult = vos_mem_malloc(sizeof(tCsrScanResult) + uLen);
    if ( NULL == pScanResult )
    {
@@ -8601,23 +8735,6 @@ eHalStatus csrScanSavePreferredNetworkFound(tpAniSirGlobal pMac,
    pBssDescr->capabilityInfo = *((tANI_U16 *)&pParsedFrame->capabilityInfo);
    vos_mem_copy((tANI_U8 *) &pBssDescr->bssId, (tANI_U8 *) macHeader->bssId, sizeof(tSirMacAddr));
    pBssDescr->nReceivedTime = vos_timer_get_system_time();
-#ifdef WLAN_FEATURE_VOWIFI_11R
-   // MobilityDomain
-   pBssDescr->mdie[0] = 0;
-   pBssDescr->mdie[1] = 0;
-   pBssDescr->mdie[2] = 0;
-   pBssDescr->mdiePresent = FALSE;
-   // If mdie is present in the probe resp we fill it in the bss description
-   if (pParsedFrame->mdiePresent) {
-       pBssDescr->mdiePresent = TRUE;
-       pBssDescr->mdie[0] = pParsedFrame->mdie[0];
-       pBssDescr->mdie[1] = pParsedFrame->mdie[1];
-       pBssDescr->mdie[2] = pParsedFrame->mdie[2];
-   }
-   smsLog(pMac, LOG1, FL("mdie=%02x%02x%02x"),
-          (unsigned int)pBssDescr->mdie[0], (unsigned int)pBssDescr->mdie[1],
-          (unsigned int)pBssDescr->mdie[2]);
-#endif
 
    smsLog( pMac, LOG2, "(%s):Bssid= "MAC_ADDRESS_STR
                        " chan= %d, rssi = %d", __func__,
@@ -8827,10 +8944,10 @@ eHalStatus csrScanCreateEntryInScanCache(tpAniSirGlobal pMac, tANI_U32 sessionId
 
 #ifdef FEATURE_WLAN_ESE
 //  Update the TSF with the difference in system time
-void UpdateCCKMTSF(tANI_U32 *timeStamp0, tANI_U32 *timeStamp1, uint64_t *incr)
+void UpdateCCKMTSF(tANI_U32 *timeStamp0, tANI_U32 *timeStamp1, tANI_U32 *incr)
 {
     tANI_U64 timeStamp64 = ((tANI_U64)*timeStamp1 << 32) | (*timeStamp0);
-    timeStamp64 = (tANI_U64)(timeStamp64 + (*incr));
+    timeStamp64 = (tANI_U64)(timeStamp64 + (tANI_U64)*incr);
     *timeStamp0 = (tANI_U32)(timeStamp64 & 0xffffffff);
     *timeStamp1 = (tANI_U32)((timeStamp64 >> 32) & 0xffffffff);
 }

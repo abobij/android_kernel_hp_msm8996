@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2011-2019 The Linux Foundation. All rights reserved.
+ * Copyright (c) 2011-2016 The Linux Foundation. All rights reserved.
  *
  * Previously licensed under the ISC license by Qualcomm Atheros, Inc.
  *
@@ -36,7 +36,7 @@
  *
  */
 #include "palTypes.h"
-#include "wni_cfg.h"
+#include "wniCfgSta.h"
 #include "aniGlobal.h"
 #include "sirApi.h"
 #include "sirParams.h"
@@ -58,7 +58,7 @@
 #ifdef FEATURE_WLAN_DIAG_SUPPORT_LIM
 #include "vos_diag_core_log.h"
 #endif
-#include "lim_process_fils.h"
+
 
 // MLM REQ processing function templates
 static void limProcessMlmStartReq(tpAniSirGlobal, tANI_U32 *);
@@ -73,6 +73,11 @@ static void limProcessMlmReassocReq(tpAniSirGlobal, tANI_U32 *);
 static void limProcessMlmDisassocReq(tpAniSirGlobal, tANI_U32 *);
 static void limProcessMlmDeauthReq(tpAniSirGlobal, tANI_U32 *);
 static void limProcessMlmSetKeysReq(tpAniSirGlobal, tANI_U32 *);
+
+static void limProcessMlmAddBAReq( tpAniSirGlobal, tANI_U32 * );
+static void limProcessMlmAddBARsp( tpAniSirGlobal, tANI_U32 * );
+static void limProcessMlmDelBAReq( tpAniSirGlobal, tANI_U32 * );
+
 // MLM Timeout event handler templates
 static void limProcessMinChannelTimeout(tpAniSirGlobal);
 static void limProcessMaxChannelTimeout(tpAniSirGlobal);
@@ -90,51 +95,6 @@ void
 limSetChannel(tpAniSirGlobal pMac, tANI_U8 channel, tANI_U8 secChannelOffset, tPowerdBm maxTxPower, tANI_U8 peSessionId);
 #define IS_MLM_SCAN_REQ_BACKGROUND_SCAN_AGGRESSIVE(pMac)    (pMac->lim.gpLimMlmScanReq->backgroundScanMode == eSIR_AGGRESSIVE_BACKGROUND_SCAN)
 #define IS_MLM_SCAN_REQ_BACKGROUND_SCAN_NORMAL(pMac)        (pMac->lim.gpLimMlmScanReq->backgroundScanMode == eSIR_NORMAL_BACKGROUND_SCAN)
-
-/**
- * lim_process_sae_auth_timeout() - This function is called to process sae
- * auth timeout
- * @mac_ctx: Pointer to Global MAC structure
- *
- * @Return: None
- */
-static void lim_process_sae_auth_timeout(tpAniSirGlobal mac_ctx)
-{
-	tpPESession session;
-
-	session = peFindSessionBySessionId(mac_ctx,
-			mac_ctx->lim.limTimers.sae_auth_timer.sessionId);
-	if (session == NULL) {
-		limLog(mac_ctx, LOGE,
-			FL("Session does not exist for given session id"));
-		return;
-	}
-
-	limLog(mac_ctx, LOG1,
-		FL("SAE auth timeout sessionid %d mlmstate %X SmeState %X"),
-		session->peSessionId, session->limMlmState,
-		session->limSmeState);
-
-	switch (session->limMlmState) {
-	case eLIM_MLM_WT_SAE_AUTH_STATE:
-		/*
-		 * SAE authentication is not completed. Restore from
-		 * auth state.
-		 */
-		if (session->pePersona == VOS_STA_MODE)
-			limRestoreFromAuthState(mac_ctx,
-				eSIR_SME_AUTH_TIMEOUT_RESULT_CODE,
-				eSIR_MAC_UNSPEC_FAILURE_REASON, session);
-		break;
-	default:
-		/* SAE authentication is timed out in unexpected state */
-		limLog(mac_ctx, LOGE,
-			FL("received unexpected SAE auth timeout in state %X"),
-			session->limMlmState);
-		limPrintMlmState(mac_ctx, LOGE, session->limMlmState);
-		break;
-	}
-}
 
 /**
  * limProcessMlmReqMessages()
@@ -204,9 +164,9 @@ limProcessMlmReqMessages(tpAniSirGlobal pMac, tpSirMsgQ Msg)
                                             break;
         case SIR_LIM_DISASSOC_ACK_TIMEOUT:  limProcessDisassocAckTimeout(pMac); break;
         case SIR_LIM_DEAUTH_ACK_TIMEOUT:    limProcessDeauthAckTimeout(pMac); break;
-        case SIR_LIM_AUTH_SAE_TIMEOUT:
-            lim_process_sae_auth_timeout(pMac);
-            break;
+        case LIM_MLM_ADDBA_REQ:             limProcessMlmAddBAReq( pMac, Msg->bodyptr ); break;
+        case LIM_MLM_ADDBA_RSP:             limProcessMlmAddBARsp( pMac, Msg->bodyptr ); break;
+        case LIM_MLM_DELBA_REQ:             limProcessMlmDelBAReq( pMac, Msg->bodyptr ); break;
         case LIM_MLM_TSPEC_REQ:
         default:
             break;
@@ -313,7 +273,7 @@ limSuspendLink(tpAniSirGlobal pMac, tSirLinkTrafficCheck trafficCheck,  SUSPEND_
    if( pMac->lim.gpLimSuspendCallback ||
        pMac->lim.gLimSystemInScanLearnMode )
    {
-      limLog( pMac, LOGE, FL("Something is wrong, SuspendLinkCbk:%pK "
+      limLog( pMac, LOGE, FL("Something is wrong, SuspendLinkCbk:%p "
               "IsSystemInScanLearnMode:%d"), pMac->lim.gpLimSuspendCallback,
                pMac->lim.gLimSystemInScanLearnMode );
       callback( pMac, eHAL_STATUS_FAILURE, data );
@@ -752,53 +712,8 @@ void limSetDFSChannelList(tpAniSirGlobal pMac,tANI_U8 channelNum, tSirDFSChannel
     return;
 }
 
-void limDoSendAuthMgmtFrame(tpAniSirGlobal pMac, tpPESession psessionEntry)
-{
-        tSirMacAuthFrameBody    authFrameBody;
 
-        /* Mark auth algo as open when auth type is SAE and PMK is cached */
-        if ((pMac->lim.gpLimMlmAuthReq->authType == eSIR_AUTH_TYPE_SAE) &&
-            psessionEntry->sae_pmk_cached) {
-            authFrameBody.authAlgoNumber = eSIR_OPEN_SYSTEM;
-        } else {
-            authFrameBody.authAlgoNumber =
-                        (tANI_U8) pMac->lim.gpLimMlmAuthReq->authType;
-        }
-        //Prepare & send Authentication frame
-        authFrameBody.authTransactionSeqNumber = SIR_MAC_AUTH_FRAME_1;
-        authFrameBody.authStatusCode = 0;
-        pMac->auth_ack_status = LIM_AUTH_ACK_NOT_RCD;
 
-#ifdef FEATURE_WLAN_DIAG_SUPPORT
-        limDiagEventReport(pMac, WLAN_PE_DIAG_AUTH_START_EVENT, psessionEntry,
-                           eSIR_SUCCESS, authFrameBody.authStatusCode);
-#endif
-
-        limSendAuthMgmtFrame(pMac,
-                        &authFrameBody,
-                        pMac->lim.gpLimMlmAuthReq->peerMacAddr,
-                        LIM_NO_WEP_IN_FC, psessionEntry, eSIR_TRUE);
-        if (tx_timer_activate(&pMac->lim.limTimers.gLimAuthFailureTimer)
-                        != TX_SUCCESS) {
-                //Could not start Auth failure timer.
-                //Log error
-                limLog(pMac, LOGP,
-                FL("could not start Auth failure timer"));
-                //Cleanup as if auth timer expired
-                limProcessAuthFailureTimeout(pMac);
-        } else {
-                MTRACE(macTrace(pMac, TRACE_CODE_TIMER_ACTIVATE,
-                        psessionEntry->peSessionId, eLIM_AUTH_RETRY_TIMER));
-                //Activate Auth Retry timer
-                if (tx_timer_activate
-                        (&pMac->lim.limTimers.g_lim_periodic_auth_retry_timer)
-                                            != TX_SUCCESS) {
-                        limLog(pMac, LOGP,
-                                  FL("could not activate Auth Retry timer"));
-                }
-        }
-        return;
-}
 
 /*
 * Creates a Raw frame to be sent before every Scan, if required.
@@ -976,7 +891,7 @@ limSendHalInitScanReq(tpAniSirGlobal pMac, tLimLimHalScanState nextState, tSirLi
 
     rc = wdaPostCtrlMsg(pMac, &msg);
     if (rc == eSIR_SUCCESS) {
-        PELOG3(limLog(pMac, LOG3, FL("wdaPostCtrlMsg() return eSIR_SUCCESS pMac=%pK nextState=%d"),
+        PELOG3(limLog(pMac, LOG3, FL("wdaPostCtrlMsg() return eSIR_SUCCESS pMac=%p nextState=%d"),
                     pMac, pMac->lim.gLimHalScanState);)
             return;
     }
@@ -1520,6 +1435,7 @@ mlm_add_sta(
     tpPESession     psessionEntry)  //psessionEntry  may required in future
 {
     tANI_U32 val;
+    int      i;
     tANI_U32 selfStaDot11Mode = 0;
 
     wlan_cfgGetInt(pMac, WNI_CFG_DOT11_MODE, &selfStaDot11Mode);
@@ -1608,6 +1524,13 @@ mlm_add_sta(
          pSta->p2pCapableSta = 1;
      }
 
+    //Disable BA. It will be set as part of ADDBA negotiation.
+    for( i = 0; i < STACFG_MAX_TC; i++ )
+    {
+        pSta->staTCParams[i].txUseBA = eBA_DISABLE;
+        pSta->staTCParams[i].rxUseBA = eBA_DISABLE;
+    }
+
 }
 
 //
@@ -1666,15 +1589,8 @@ limMlmAddBss (
     pAddBssParams->cfParamSet.cfpDurRemaining   = pMlmStartReq->cfParamSet.cfpDurRemaining;
 
     pAddBssParams->rateSet.numRates = pMlmStartReq->rateSet.numRates;
-    if (pAddBssParams->rateSet.numRates > SIR_MAC_RATESET_EID_MAX) {
-        limLog(pMac, LOGW,
-               FL("num of sup rates %d exceeding the limit %d, resetting"),
-               pAddBssParams->rateSet.numRates,
-               SIR_MAC_RATESET_EID_MAX);
-        pAddBssParams->rateSet.numRates = SIR_MAC_RATESET_EID_MAX;
-    }
     vos_mem_copy(pAddBssParams->rateSet.rate,
-                 pMlmStartReq->rateSet.rate, pAddBssParams->rateSet.numRates);
+                 pMlmStartReq->rateSet.rate, pMlmStartReq->rateSet.numRates);
 
     pAddBssParams->nwType = pMlmStartReq->nwType;
 
@@ -1698,18 +1614,10 @@ limMlmAddBss (
     pAddBssParams->sessionId            = pMlmStartReq->sessionId;
 
     //Send the SSID to HAL to enable SSID matching for IBSS
-    pAddBssParams->ssId.length = pMlmStartReq->ssId.length;
-    if (pAddBssParams->ssId.length > SIR_MAC_MAX_SSID_LENGTH) {
-        limLog(pMac, LOGE,
-               FL("Invalid ssid length %d, max length allowed %d"),
-               pAddBssParams->ssId.length,
-               SIR_MAC_MAX_SSID_LENGTH);
-        vos_mem_free(pAddBssParams);
-        return eSIR_SME_INVALID_PARAMETERS;
-    }
     vos_mem_copy(&(pAddBssParams->ssId.ssId),
                  pMlmStartReq->ssId.ssId,
-                 pAddBssParams->ssId.length);
+                 pMlmStartReq->ssId.length);
+    pAddBssParams->ssId.length = pMlmStartReq->ssId.length;
     pAddBssParams->bHiddenSSIDEn = pMlmStartReq->ssidHidden;
     limLog( pMac, LOGE, FL( "TRYING TO HIDE SSID %d" ),pAddBssParams->bHiddenSSIDEn);
     // CR309183. Disable Proxy Probe Rsp.  Host handles Probe Requests.  Until FW fixed.
@@ -1749,11 +1657,6 @@ limMlmAddBss (
     pAddBssParams->dot11_mode = psessionEntry->dot11mode;
 
     pAddBssParams->beacon_tx_rate = pMlmStartReq->beacon_tx_rate;
-
-    if (psessionEntry->sub20_channelwidth == SUB20_MODE_5MHZ)
-            pAddBssParams->channelwidth = CH_WIDTH_5MHZ;
-    else if (psessionEntry->sub20_channelwidth == SUB20_MODE_10MHZ)
-            pAddBssParams->channelwidth = CH_WIDTH_10MHZ;
 
     limLog(pMac, LOG2, FL("dot11_mode:%d"), pAddBssParams->dot11_mode);
 
@@ -2323,86 +2226,7 @@ error:
 
 } /*** limProcessMlmJoinReq() ***/
 
-#ifdef WLAN_FEATURE_SAE
-/**
- * lim_process_mlm_auth_req_sae() - Handle SAE authentication
- * @mac_ctx: global MAC context
- * @session: PE session entry
- *
- * This function is called by lim_process_mlm_auth_req to handle SAE
- * authentication.
- *
- * Return: tSirRetStatus
- */
-static VOS_STATUS lim_process_mlm_auth_req_sae(tpAniSirGlobal mac_ctx,
-						tpPESession session)
-{
-	VOS_STATUS status = VOS_STATUS_SUCCESS;
-	struct sir_sae_info *sae_info;
-	vos_msg_t  msg;
 
-	sae_info = vos_mem_malloc(sizeof(*sae_info));
-	if (sae_info == NULL) {
-		limLog(mac_ctx, LOGP, FL("Memory allocation failed"));
-		return VOS_STATUS_E_FAILURE;
-	}
-
-	sae_info->msg_type = eWNI_SME_TRIGGER_SAE;
-	sae_info->msg_len = sizeof(*sae_info);
-	sae_info->vdev_id = session->smeSessionId;
-
-	vos_mem_copy(sae_info->peer_mac_addr.bytes,
-			session->bssId,
-			VOS_MAC_ADDR_SIZE);
-
-	sae_info->ssid.length = session->ssId.length;
-	vos_mem_copy(sae_info->ssid.ssId,
-		session->ssId.ssId,
-		session->ssId.length);
-	limLog(mac_ctx, LOG1, FL("vdev_id %d ssid %.*s "MAC_ADDRESS_STR""),
-		sae_info->vdev_id,
-		sae_info->ssid.length,
-		sae_info->ssid.ssId,
-		MAC_ADDR_ARRAY(sae_info->peer_mac_addr.bytes));
-
-	msg.type = eWNI_SME_TRIGGER_SAE;
-	msg.bodyptr = sae_info;
-	msg.bodyval = 0;
-
-	if (VOS_STATUS_SUCCESS != vos_mq_post_message(VOS_MQ_ID_SME, &msg))
-	{
-		limLog(mac_ctx, LOGE, FL("%s failed to post msg to self "),
-			__func__);
-		vos_mem_free((void *)sae_info);
-		status = VOS_STATUS_E_FAILURE;
-	}
-
-	session->limMlmState = eLIM_MLM_WT_SAE_AUTH_STATE;
-
-	MTRACE(macTrace(mac_ctx, TRACE_CODE_MLM_STATE, session->peSessionId,
-			session->limMlmState));
-
-	mac_ctx->lim.limTimers.sae_auth_timer.sessionId =
-		session->peSessionId;
-
-	/* Activate SAE auth timer */
-	MTRACE(macTrace(mac_ctx, TRACE_CODE_TIMER_ACTIVATE,
-		session->peSessionId, eLIM_AUTH_SAE_TIMER));
-	if (tx_timer_activate(&mac_ctx->lim.limTimers.sae_auth_timer)
-		!= TX_SUCCESS) {
-		limLog(mac_ctx, LOGE,
-			FL("could not start Auth SAE timer"));
-	}
-
-	return status;
-}
-#else
-static VOS_STATUS lim_process_mlm_auth_req_sae(tpAniSirGlobal mac_ctx,
-						tpPESession session)
-{
-	return VOS_STATUS_E_NOSUPPORT;
-}
-#endif
 
 /**
  * limProcessMlmAuthReq()
@@ -2427,6 +2251,7 @@ limProcessMlmAuthReq(tpAniSirGlobal pMac, tANI_U32 *pMsgBuf)
 {
     tANI_U32                numPreAuthContexts;
     tSirMacAddr             currentBssId;
+    tSirMacAuthFrameBody    authFrameBody;
     tLimMlmAuthCnf          mlmAuthCnf;
     struct tLimPreAuthNode  *preAuthNode;
     tpDphHashNode           pStaDs;
@@ -2544,21 +2369,23 @@ limProcessMlmAuthReq(tpAniSirGlobal pMac, tANI_U32 *pMsgBuf)
                                  pMac->lim.gpLimMlmAuthReq->peerMacAddr);
 
         psessionEntry->limPrevMlmState = psessionEntry->limMlmState;
-        if ((pMac->lim.gpLimMlmAuthReq->authType == eSIR_AUTH_TYPE_SAE) &&
-            !psessionEntry->sae_pmk_cached) {
-            if (lim_process_mlm_auth_req_sae(pMac, psessionEntry) !=
-                VOS_STATUS_SUCCESS) {
-                mlmAuthCnf.resultCode = eSIR_SME_INVALID_PARAMETERS;
-                goto end;
-            } else {
-                limLog(pMac, LOG1,
-                   FL("lim_process_mlm_auth_req_sae is successful"));
-                return;
-            }
-        } else {
-            psessionEntry->limMlmState = eLIM_MLM_WT_AUTH_FRAME2_STATE;
-        }
+        psessionEntry->limMlmState = eLIM_MLM_WT_AUTH_FRAME2_STATE;
         MTRACE(macTrace(pMac, TRACE_CODE_MLM_STATE, psessionEntry->peSessionId, psessionEntry->limMlmState));
+
+        /// Prepare & send Authentication frame
+        authFrameBody.authAlgoNumber =
+                                  (tANI_U8) pMac->lim.gpLimMlmAuthReq->authType;
+        authFrameBody.authTransactionSeqNumber = SIR_MAC_AUTH_FRAME_1;
+        authFrameBody.authStatusCode = 0;
+#ifdef FEATURE_WLAN_DIAG_SUPPORT
+        limDiagEventReport(pMac, WLAN_PE_DIAG_AUTH_START_EVENT, psessionEntry,
+                           eSIR_SUCCESS, authFrameBody.authStatusCode);
+#endif
+        pMac->auth_ack_status = LIM_AUTH_ACK_NOT_RCD;
+        limSendAuthMgmtFrame(pMac,
+                             &authFrameBody,
+                             pMac->lim.gpLimMlmAuthReq->peerMacAddr,
+                             LIM_NO_WEP_IN_FC, psessionEntry, eSIR_TRUE);
 
         //assign appropriate sessionId to the timer object
         pMac->lim.limTimers.gLimAuthFailureTimer.sessionId = sessionId;
@@ -2568,9 +2395,26 @@ limProcessMlmAuthReq(tpAniSirGlobal pMac, tANI_U32 *pMsgBuf)
         limDeactivateAndChangeTimer(pMac, eLIM_AUTH_RETRY_TIMER);
         /* Activate Auth failure timer */
         MTRACE(macTrace(pMac, TRACE_CODE_TIMER_ACTIVATE, psessionEntry->peSessionId, eLIM_AUTH_FAIL_TIMER));
-
-	limDoSendAuthMgmtFrame(pMac, psessionEntry);
-	return;
+        if (tx_timer_activate(&pMac->lim.limTimers.gLimAuthFailureTimer)
+                                       != TX_SUCCESS)
+        {
+            /// Could not start Auth failure timer.
+            // Log error
+            limLog(pMac, LOGP,
+                   FL("could not start Auth failure timer"));
+            /* Clean up as if auth timer expired */
+            limProcessAuthFailureTimeout(pMac);
+        } else {
+            MTRACE(macTrace(pMac, TRACE_CODE_TIMER_ACTIVATE,
+                    psessionEntry->peSessionId, eLIM_AUTH_RETRY_TIMER));
+            /* Activate Auth Retry timer */
+            if (tx_timer_activate
+                  (&pMac->lim.limTimers.g_lim_periodic_auth_retry_timer)
+                                                          != TX_SUCCESS) {
+               limLog(pMac, LOGP, FL("could not activate Auth Retry timer"));
+            }
+        }
+        return;
     }
     else
     {
@@ -3806,16 +3650,16 @@ tLimMlmRemoveKeyCnf  mlmRemoveKeyCnf;
       goto end;
   }
   else
-      staIdx = pStaDs->staIndex;
+    staIdx = pStaDs->staIndex;
 
-  psessionEntry->limMlmState = eLIM_MLM_WT_REMOVE_STA_KEY_STATE;
-  MTRACE(
-      macTrace(pMac, TRACE_CODE_MLM_STATE, psessionEntry->peSessionId,
-      psessionEntry->limMlmState));
 
-  // Package WDA_REMOVE_STAKEY_REQ message parameters
-  limSendRemoveStaKeyReq( pMac,pMlmRemoveKeyReq,staIdx,psessionEntry);
-  return;
+
+    psessionEntry->limMlmState = eLIM_MLM_WT_REMOVE_STA_KEY_STATE;
+    MTRACE(macTrace(pMac, TRACE_CODE_MLM_STATE, psessionEntry->peSessionId, psessionEntry->limMlmState));
+
+    // Package WDA_REMOVE_STAKEY_REQ message parameters
+    limSendRemoveStaKeyReq( pMac,pMlmRemoveKeyReq,staIdx,psessionEntry);
+    return;
 
 end:
     limPostSmeRemoveKeyCnf( pMac,
@@ -3868,7 +3712,7 @@ limProcessMinChannelTimeout(tpAniSirGlobal pMac)
         {
             // This shouldn't be the case, but when this happens, this timeout should be for the last channelId.
             // Get the channelNum as close to correct as possible.
-            if (pMac->lim.gpLimMlmScanReq->channelList.numChannels > 0)
+            if(pMac->lim.gpLimMlmScanReq->channelList.channelNumber)
             {
                 channelNum = pMac->lim.gpLimMlmScanReq->channelList.channelNumber[pMac->lim.gpLimMlmScanReq->channelList.numChannels - 1];
             }
@@ -3944,7 +3788,7 @@ limProcessMaxChannelTimeout(tpAniSirGlobal pMac)
         }
         else
         {
-            if (pMac->lim.gpLimMlmScanReq->channelList.numChannels > 0)
+            if(pMac->lim.gpLimMlmScanReq->channelList.channelNumber)
             {
                 channelNum = pMac->lim.gpLimMlmScanReq->channelList.channelNumber[pMac->lim.gpLimMlmScanReq->channelList.numChannels - 1];
             }
@@ -4251,7 +4095,6 @@ static void lim_process_auth_retry_timer(tpAniSirGlobal mac_ctx)
 			auth_frame.authStatusCode = 0;
 			limLog(mac_ctx, LOGW, FL("Retry Auth "));
 			mac_ctx->auth_ack_status = LIM_AUTH_ACK_NOT_RCD;
-                        lim_increase_fils_sequence_number(session_entry);
 			limSendAuthMgmtFrame(mac_ctx,
 					&auth_frame,
 					mac_ctx->lim.gpLimMlmAuthReq->peerMacAddr,
@@ -4634,6 +4477,254 @@ limCompleteMlmScan(tpAniSirGlobal pMac, tSirResultCodes retCode)
     limPostSmeMessage(pMac, LIM_MLM_SCAN_CNF, (tANI_U32 *) &mlmScanCnf);
 
 } /*** limCompleteMlmScan() ***/
+
+/**
+ * \brief Setup an A-MPDU/BA session
+ *
+ * \sa limProcessMlmAddBAReq
+ *
+ * \param pMac The global tpAniSirGlobal object
+ *
+ * \param pMsgBuf The MLME ADDBA Req message buffer
+ *
+ * \return none
+ */
+void limProcessMlmAddBAReq( tpAniSirGlobal pMac,
+    tANI_U32 *pMsgBuf )
+{
+tSirRetStatus status = eSIR_SUCCESS;
+tpLimMlmAddBAReq pMlmAddBAReq;
+tpLimMlmAddBACnf pMlmAddBACnf;
+  tpPESession     psessionEntry;
+
+  if(pMsgBuf == NULL)
+  {
+      PELOGE(limLog(pMac, LOGE,FL("Buffer is Pointing to NULL"));)
+           return;
+  }
+
+  pMlmAddBAReq = (tpLimMlmAddBAReq) pMsgBuf;
+  if((psessionEntry = peFindSessionBySessionId(pMac,pMlmAddBAReq->sessionId))== NULL)
+  {
+      PELOGE(limLog(pMac, LOGE,
+               FL("session does not exist for given sessionId"));)
+      vos_mem_free(pMsgBuf);
+      return;
+  }
+
+
+  // Send ADDBA Req over the air
+  status = limSendAddBAReq( pMac, pMlmAddBAReq,psessionEntry);
+
+  //
+  // Respond immediately to LIM, only if MLME has not been
+  // successfully able to send WDA_ADDBA_REQ to HAL.
+  // Else, LIM_MLM_ADDBA_CNF will be sent after receiving
+  // ADDBA Rsp from peer entity
+  //
+  if( eSIR_SUCCESS != status )
+  {
+    // Allocate for LIM_MLM_ADDBA_CNF
+
+    pMlmAddBACnf = vos_mem_malloc(sizeof( tLimMlmAddBACnf ));
+    if ( NULL == pMlmAddBACnf )
+    {
+      limLog( pMac, LOGP,
+          FL("AllocateMemory failed"));
+      vos_mem_free(pMsgBuf);
+      return;
+    }
+    else
+    {
+        vos_mem_set((void *) pMlmAddBACnf, sizeof( tLimMlmAddBACnf ), 0);
+        vos_mem_copy((void *) pMlmAddBACnf->peerMacAddr,
+                     (void *) pMlmAddBAReq->peerMacAddr,
+                     sizeof( tSirMacAddr ));
+
+      pMlmAddBACnf->baDialogToken = pMlmAddBAReq->baDialogToken;
+      pMlmAddBACnf->baTID = pMlmAddBAReq->baTID;
+      pMlmAddBACnf->baPolicy = pMlmAddBAReq->baPolicy;
+      pMlmAddBACnf->baBufferSize = pMlmAddBAReq->baBufferSize;
+      pMlmAddBACnf->baTimeout = pMlmAddBAReq->baTimeout;
+      pMlmAddBACnf->sessionId = pMlmAddBAReq->sessionId;
+
+      // Update the result code
+      pMlmAddBACnf->addBAResultCode = eSIR_MAC_UNSPEC_FAILURE_STATUS;
+
+      limPostSmeMessage( pMac,
+          LIM_MLM_ADDBA_CNF,
+          (tANI_U32 *) pMlmAddBACnf );
+    }
+
+    // Restore MLME state
+    psessionEntry->limMlmState = psessionEntry->limPrevMlmState;
+    MTRACE(macTrace(pMac, TRACE_CODE_MLM_STATE, psessionEntry->peSessionId, psessionEntry->limMlmState));
+
+  }
+
+  // Free the buffer allocated for tLimMlmAddBAReq
+  vos_mem_free(pMsgBuf);
+
+}
+
+/**
+ * \brief Send an ADDBA Rsp to peer STA in response
+ * to an ADDBA Req received earlier
+ *
+ * \sa limProcessMlmAddBARsp
+ *
+ * \param pMac The global tpAniSirGlobal object
+ *
+ * \param pMsgBuf The MLME ADDBA Rsp message buffer
+ *
+ * \return none
+ */
+void limProcessMlmAddBARsp( tpAniSirGlobal pMac,
+    tANI_U32 *pMsgBuf )
+{
+tpLimMlmAddBARsp pMlmAddBARsp;
+   tANI_U16 aid;
+   tpDphHashNode pSta;
+   tpPESession  psessionEntry;
+
+
+    if(pMsgBuf == NULL)
+    {
+           PELOGE(limLog(pMac, LOGE,FL("Buffer is Pointing to NULL"));)
+           return;
+    }
+
+    pMlmAddBARsp = (tpLimMlmAddBARsp) pMsgBuf;
+
+    if(( psessionEntry = peFindSessionBySessionId(pMac,pMlmAddBARsp->sessionId))== NULL)
+    {
+        PELOGE(limLog(pMac, LOGE,
+                  FL("session does not exist for given session ID"));)
+        vos_mem_free(pMsgBuf);
+        return;
+    }
+
+
+  // Send ADDBA Rsp over the air
+  if( eSIR_SUCCESS != limSendAddBARsp( pMac,pMlmAddBARsp,psessionEntry))
+  {
+    limLog( pMac, LOGE,
+    FL("Failed to send ADDBA Rsp to peer "));
+    limPrintMacAddr( pMac, pMlmAddBARsp->peerMacAddr, LOGE );
+    /* Clean the BA context maintained by HAL and TL on failure */
+    pSta = dphLookupHashEntry( pMac, pMlmAddBARsp->peerMacAddr, &aid,
+            &psessionEntry->dph.dphHashTable);
+     if( NULL != pSta )
+    {
+        limPostMsgDelBAInd( pMac, pSta, pMlmAddBARsp->baTID, eBA_RECIPIENT,
+                psessionEntry);
+    }
+  }
+
+  // Time to post a WDA_DELBA_IND to HAL in order
+  // to cleanup the HAL and SoftMAC entries
+
+
+  // Free the buffer allocated for tLimMlmAddBARsp
+  vos_mem_free(pMsgBuf);
+
+}
+
+/**
+ * \brief Setup an A-MPDU/BA session
+ *
+ * \sa limProcessMlmDelBAReq
+ *
+ * \param pMac The global tpAniSirGlobal object
+ *
+ * \param pMsgBuf The MLME DELBA Req message buffer
+ *
+ * \return none
+ */
+void limProcessMlmDelBAReq( tpAniSirGlobal pMac,
+    tANI_U32 *pMsgBuf )
+{
+    tSirRetStatus status = eSIR_SUCCESS;
+    tpLimMlmDelBAReq pMlmDelBAReq;
+    tpLimMlmDelBACnf pMlmDelBACnf;
+    tpPESession  psessionEntry;
+
+
+    if(pMsgBuf == NULL)
+    {
+           PELOGE(limLog(pMac, LOGE,FL("Buffer is Pointing to NULL"));)
+           return;
+    }
+
+  // TODO - Need to validate MLME state
+    pMlmDelBAReq = (tpLimMlmDelBAReq) pMsgBuf;
+
+    if((psessionEntry = peFindSessionBySessionId(pMac,pMlmDelBAReq->sessionId))== NULL)
+    {
+        PELOGE(limLog(pMac, LOGE,FL("session does not exist for given bssId"));)
+        vos_mem_free(pMsgBuf);
+        return;
+    }
+
+  // Send DELBA Ind over the air
+  if( eSIR_SUCCESS !=
+      (status = limSendDelBAInd( pMac, pMlmDelBAReq,psessionEntry)))
+    status = eSIR_SME_HAL_SEND_MESSAGE_FAIL;
+  else
+  {
+    tANI_U16 aid;
+    tpDphHashNode pSta;
+
+    // Time to post a WDA_DELBA_IND to HAL in order
+    // to cleanup the HAL and SoftMAC entries
+    pSta = dphLookupHashEntry( pMac, pMlmDelBAReq->peerMacAddr, &aid , &psessionEntry->dph.dphHashTable);
+    if( NULL != pSta )
+    {
+        status = limPostMsgDelBAInd( pMac,
+         pSta,
+          pMlmDelBAReq->baTID,
+          pMlmDelBAReq->baDirection,psessionEntry);
+
+    }
+  }
+
+  //
+  // Respond immediately to SME with DELBA CNF using
+  // LIM_MLM_DELBA_CNF with appropriate status
+  //
+
+  // Allocate for LIM_MLM_DELBA_CNF
+
+  pMlmDelBACnf = vos_mem_malloc(sizeof( tLimMlmDelBACnf ));
+  if ( NULL == pMlmDelBACnf )
+  {
+    limLog( pMac, LOGP, FL("AllocateMemory failed"));
+    vos_mem_free(pMsgBuf);
+    return;
+  }
+  else
+  {
+    vos_mem_set((void *) pMlmDelBACnf, sizeof( tLimMlmDelBACnf ), 0);
+
+    vos_mem_copy((void *) pMlmDelBACnf,
+                 (void *) pMlmDelBAReq,
+                 sizeof( tLimMlmDelBAReq ));
+
+    // Update DELBA result code
+    pMlmDelBACnf->delBAReasonCode = pMlmDelBAReq->delBAReasonCode;
+
+    /* Update PE session Id*/
+    pMlmDelBACnf->sessionId = pMlmDelBAReq->sessionId;
+
+    limPostSmeMessage( pMac,
+        LIM_MLM_DELBA_CNF,
+        (tANI_U32 *) pMlmDelBACnf );
+  }
+
+  // Free the buffer allocated for tLimMlmDelBAReq
+  vos_mem_free(pMsgBuf);
+
+}
 
 /**
  * @function :  limSMPowerSaveStateInd( )
