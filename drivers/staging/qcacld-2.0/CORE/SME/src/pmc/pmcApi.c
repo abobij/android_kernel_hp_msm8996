@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012-2018 The Linux Foundation. All rights reserved.
+ * Copyright (c) 2012-2016 The Linux Foundation. All rights reserved.
  *
  * Previously licensed under the ISC license by Qualcomm Atheros, Inc.
  *
@@ -2867,17 +2867,14 @@ eHalStatus pmcSetPreferredNetworkList
         return eHAL_STATUS_FAILURE;
     }
 
-    pRequestBuf = vos_mem_malloc(sizeof(tSirPNOScanReq) +
-                  (pRequest->num_vendor_oui) *
-                  (sizeof(struct vendor_oui)));
+    pRequestBuf = vos_mem_malloc(sizeof(tSirPNOScanReq));
     if (NULL == pRequestBuf)
     {
         VOS_TRACE(VOS_MODULE_ID_SME, VOS_TRACE_LEVEL_ERROR, "%s: Not able to allocate memory for PNO request", __func__);
         return eHAL_STATUS_FAILED_ALLOC;
     }
 
-    vos_mem_copy(pRequestBuf, pRequest, sizeof(tSirPNOScanReq) +
-                 (pRequest->num_vendor_oui) * (sizeof(struct vendor_oui)));
+    vos_mem_copy(pRequestBuf, pRequest, sizeof(tSirPNOScanReq));
 
     /*Must translate the mode first*/
     ucDot11Mode = (tANI_U8) csrTranslateToWNICfgDot11Mode(pMac,
@@ -3148,8 +3145,6 @@ eHalStatus pmcGetFilterMatchCount
 #endif // WLAN_FEATURE_PACKET_FILTERING
 
 #ifdef WLAN_FEATURE_GTK_OFFLOAD
-
-#define GTK_OFFLOAD_DISABLE 1
 /* ---------------------------------------------------------------------------
     \fn pmcSetGTKOffload
     \brief  Set GTK offload feature.
@@ -3189,11 +3184,6 @@ eHalStatus pmcSetGTKOffload (tHalHandle hHal, tpSirGtkOffloadParams pGtkOffload,
                  sizeof(tSirMacAddr));
 
     vos_mem_copy(pRequestBuf, pGtkOffload, sizeof(tSirGtkOffloadParams));
-
-#ifdef WLAN_FEATURE_FILS_SK
-    if (pSession->is_fils_connection)
-        pRequestBuf->ulFlags = GTK_OFFLOAD_DISABLE;
-#endif
 
     msg.type = WDA_GTK_OFFLOAD_REQ;
     msg.reserved = 0;
@@ -3591,7 +3581,6 @@ eHalStatus PmcOffloadEnableStaModePowerSave(tHalHandle hHal,
                    FL("Successful Queued Enabling Sta Mode Ps Request"));
 
             pmc->configStaPsEnabled = TRUE;
-            pmc->configDefStaPsEnabled = TRUE;
             return eHAL_STATUS_SUCCESS;
         }
         else
@@ -3627,8 +3616,7 @@ eHalStatus PmcOffloadDisableStaModePowerSave(tHalHandle hHal,
     tpPmcOffloadReqFullPowerEntry power_entry;
     tListElem *pEntry;
 
-    if (pmc->configStaPsEnabled ||
-        vos_is_mon_enable()) {
+    if (pmc->configStaPsEnabled) {
         if (callback_routine) {
             /* Allocate entry for Full Power Cb list. */
             power_entry = vos_mem_malloc(sizeof(*power_entry));

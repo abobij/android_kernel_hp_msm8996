@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012-2017 The Linux Foundation. All rights reserved.
+ * Copyright (c) 2012-2016 The Linux Foundation. All rights reserved.
  *
  * Previously licensed under the ISC license by Qualcomm Atheros, Inc.
  *
@@ -95,7 +95,7 @@ void limFTCleanupPreAuthInfo(tpAniSirGlobal pMac, tpPESession psessionEntry)
                &sessionId);
 
 #if defined WLAN_FEATURE_VOWIFI_11R_DEBUG
-      PELOG1(limLog( pMac, LOG1, FL("Freeing pFTPreAuthReq= %pK"),
+      PELOG1(limLog( pMac, LOG1, FL("Freeing pFTPreAuthReq= %p"),
              psessionEntry->ftPEContext.pFTPreAuthReq);)
 #endif
       if (psessionEntry->ftPEContext.pFTPreAuthReq->pbssDescription) {
@@ -166,7 +166,7 @@ void limFTCleanup(tpAniSirGlobal pMac, tpPESession psessionEntry)
 
    if (NULL != psessionEntry->ftPEContext.pFTPreAuthReq) {
 #if defined WLAN_FEATURE_VOWIFI_11R_DEBUG
-      PELOG1(limLog( pMac, LOG1, FL("Freeing pFTPreAuthReq= %pK"),
+      PELOG1(limLog( pMac, LOG1, FL("Freeing pFTPreAuthReq= %p"),
              psessionEntry->ftPEContext.pFTPreAuthReq);)
 #endif
       if (NULL != psessionEntry->ftPEContext.pFTPreAuthReq->pbssDescription) {
@@ -314,13 +314,13 @@ int limProcessFTPreAuthReq(tpAniSirGlobal pMac, tpSirMsgQ pMsg)
         || limIsInMCC(pMac)) {
        /* Need to suspend link only if the channels are different */
        PELOG2(limLog(pMac, LOG2, FL("Performing pre-auth on different"
-               " channel (session %pK)"), psessionEntry);)
+               " channel (session %p)"), psessionEntry);)
        limSuspendLink(pMac, eSIR_CHECK_ROAMING_SCAN,
                       limFTPreAuthSuspendLinkHandler,
                       (tANI_U32 *)psessionEntry);
     } else {
        PELOG2(limLog(pMac, LOG2, FL("Performing pre-auth on same"
-                " channel (session %pK)"), psessionEntry);)
+                " channel (session %p)"), psessionEntry);)
         /* We are in the same channel. Perform pre-auth */
        limPerformFTPreAuth(pMac, eHAL_STATUS_SUCCESS, NULL, psessionEntry);
     }
@@ -336,22 +336,16 @@ void limPerformFTPreAuth(tpAniSirGlobal pMac, eHalStatus status,
                          tANI_U32 *data, tpPESession psessionEntry)
 {
     tSirMacAuthFrameBody authFrame;
-    tANI_U32 session_id;
-    eCsrAuthType auth_type;
 
     if (NULL == psessionEntry) {
         PELOGE(limLog(pMac, LOGE, FL("psessionEntry is NULL"));)
         return;
     }
 
-    session_id = psessionEntry->smeSessionId;
-    auth_type = pMac->roam.roamSession[session_id].connectedProfile.AuthType;
-
     if (psessionEntry->is11Rconnection &&
         psessionEntry->ftPEContext.pFTPreAuthReq) {
         /* Only 11r assoc has FT IEs */
-        if ((auth_type != eCSR_AUTH_TYPE_OPEN_SYSTEM) &&
-            (psessionEntry->ftPEContext.pFTPreAuthReq->ft_ies_length == 0)) {
+        if (psessionEntry->ftPEContext.pFTPreAuthReq->ft_ies_length == 0) {
             PELOGE(limLog( pMac, LOGE,
                            "%s: FTIEs for Auth Req Seq 1 is absent",
                            __func__);)
@@ -376,7 +370,7 @@ void limPerformFTPreAuth(tpAniSirGlobal pMac, eHalStatus status,
 
 #if defined WLAN_FEATURE_VOWIFI_11R_DEBUG
     PELOG2(limLog(pMac,LOG2,"Entered wait auth2 state for FT"
-           " (old session %pK)", psessionEntry);)
+           " (old session %p)", psessionEntry);)
 #endif
 
     if (psessionEntry->is11Rconnection) {
@@ -442,6 +436,7 @@ tSirRetStatus limFTPrepareAddBssReq( tpAniSirGlobal pMac,
     tpSirBssDescription bssDescription )
 {
     tpAddBssParams pAddBssParams = NULL;
+    tANI_U8 i;
     tANI_U8 chanWidthSupp = 0;
     tSchBeaconStruct *pBeaconStruct;
 
@@ -770,6 +765,17 @@ tSirRetStatus limFTPrepareAddBssReq( tpAniSirGlobal pMac,
         }
     }
 
+    //Disable BA. It will be set as part of ADDBA negotiation.
+    for( i = 0; i < STACFG_MAX_TC; i++ )
+    {
+        pAddBssParams->staContext.staTCParams[i].txUseBA    = eBA_DISABLE;
+        pAddBssParams->staContext.staTCParams[i].rxUseBA    = eBA_DISABLE;
+        pAddBssParams->staContext.staTCParams[i].txBApolicy =
+                                                      eBA_POLICY_IMMEDIATE;
+        pAddBssParams->staContext.staTCParams[i].rxBApolicy =
+                                                      eBA_POLICY_IMMEDIATE;
+    }
+
 #if defined WLAN_FEATURE_VOWIFI
     pAddBssParams->maxTxPower = pftSessionEntry->maxTxPower;
 #endif
@@ -822,6 +828,7 @@ void limFillFTSession(tpAniSirGlobal pMac,
    tPowerdBm         localPowerConstraint;
    tPowerdBm         regMax;
    tSchBeaconStruct  *pBeaconStruct;
+   tANI_U32          selfDot11Mode;
    ePhyChanBondState cbEnabledMode;
 #ifdef WLAN_FEATURE_11W
    VOS_STATUS vosStatus;
@@ -868,10 +875,9 @@ void limFillFTSession(tpAniSirGlobal pMac,
    vos_mem_copy(pftSessionEntry->ssId.ssId, pBeaconStruct->ssId.ssId,
          pftSessionEntry->ssId.length);
 
-
-   pftSessionEntry->dot11mode =
-                  psessionEntry->ftPEContext.pFTPreAuthReq->dot11mode;
-   limLog(pMac, LOG1, FL("dot11mode %d"), pftSessionEntry->dot11mode);
+   wlan_cfgGetInt(pMac, WNI_CFG_DOT11_MODE, &selfDot11Mode);
+   limLog(pMac, LOG1, FL("selfDot11Mode %d"),selfDot11Mode );
+   pftSessionEntry->dot11mode = selfDot11Mode;
    pftSessionEntry->vhtCapability =
          (IS_DOT11_MODE_VHT(pftSessionEntry->dot11mode)
          && IS_BSS_VHT_CAPABLE(pBeaconStruct->VHTCaps));
@@ -1147,7 +1153,7 @@ void limPostFTPreAuthRsp(tpAniSirGlobal pMac, tSirRetStatus status,
    vos_mem_zero( pFTPreAuthRsp, rspLen);
 
 #if defined WLAN_FEATURE_VOWIFI_11R_DEBUG
-   PELOGE(limLog( pMac, LOG1, FL("Auth Rsp = %pK"), pFTPreAuthRsp);)
+   PELOGE(limLog( pMac, LOG1, FL("Auth Rsp = %p"), pFTPreAuthRsp);)
 #endif
 
    if (psessionEntry) {
@@ -1296,7 +1302,7 @@ void limHandleFTPreAuthRsp(tpAniSirGlobal pMac, tSirRetStatus status,
       else
           pftSessionEntry->vdev_nss = pMac->vdev_type_nss_2g.sta;
 
-      PELOGE(limLog(pMac, LOG1, "%s:created session (%pK) with id = %d",
+      PELOGE(limLog(pMac, LOG1, "%s:created session (%p) with id = %d",
                __func__, pftSessionEntry, pftSessionEntry->peSessionId);)
 
       /* Update the ReAssoc BSSID of the current session */
@@ -1347,7 +1353,7 @@ void lim_ft_reassoc_set_link_state_callback(tpAniSirGlobal mac,
 	session_entry = peFindSessionBySessionId(mac,
 				mlm_reassoc_req->sessionId);
 	if (!status || !session_entry) {
-		limLog(mac, LOGE, FL("Failed: session:%pK for session id:%d status:%d"),
+		limLog(mac, LOGE, FL("Failed: session:%p for session id:%d status:%d"),
 			session_entry, mlm_reassoc_req->sessionId, status);
 		goto failure;
 	}
@@ -1578,7 +1584,7 @@ void limProcessFTPreauthRspTimeout(tpAniSirGlobal pMac)
    if (eANI_BOOLEAN_TRUE ==
          psessionEntry->ftPEContext.pFTPreAuthReq->bPreAuthRspProcessed) {
       limLog(pMac,LOGE,FL("Auth rsp already posted to SME"
-               " (session %pK)"), psessionEntry);
+               " (session %p)"), psessionEntry);
       return;
    }
    else {
@@ -1590,7 +1596,7 @@ void limProcessFTPreauthRspTimeout(tpAniSirGlobal pMac)
        * limProcessAuthFrameNoSession.
        */
       limLog(pMac,LOG1,FL("Auth rsp not yet posted to SME"
-               " (session %pK)"), psessionEntry);
+               " (session %p)"), psessionEntry);
       psessionEntry->ftPEContext.pFTPreAuthReq->bPreAuthRspProcessed =
          eANI_BOOLEAN_TRUE;
    }

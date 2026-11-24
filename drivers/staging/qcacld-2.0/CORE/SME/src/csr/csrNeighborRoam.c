@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2011-2019 The Linux Foundation. All rights reserved.
+ * Copyright (c) 2011-2017 The Linux Foundation. All rights reserved.
  *
  * Previously licensed under the ISC license by Qualcomm Atheros, Inc.
  *
@@ -121,18 +121,17 @@ v_U8_t *csrNeighborRoamStateToString(v_U8_t state)
 }
 
 /* State Transition macro */
-void csr_neighbor_roam_state_transition(tpAniSirGlobal mac_ctx,
-                uint8_t newstate, uint8_t session)
-{
-	mac_ctx->roam.neighborRoamInfo[session].prevNeighborRoamState =
-		mac_ctx->roam.neighborRoamInfo[session].neighborRoamState;
-	mac_ctx->roam.neighborRoamInfo[session].neighborRoamState = newstate;
-	VOS_TRACE (VOS_MODULE_ID_SME, VOS_TRACE_LEVEL_DEBUG,
-		FL("Session id(%d) NeighborRoam Transition from %s ==> %s"),
-		session,
-		csrNeighborRoamStateToString (
-		mac_ctx->roam.neighborRoamInfo[session].prevNeighborRoamState),
-		csrNeighborRoamStateToString (newstate));
+#define CSR_NEIGHBOR_ROAM_STATE_TRANSITION(newState, sessionId)\
+{\
+    pMac->roam.neighborRoamInfo[sessionId].prevNeighborRoamState = \
+                      pMac->roam.neighborRoamInfo[sessionId].neighborRoamState;\
+    pMac->roam.neighborRoamInfo[sessionId].neighborRoamState = newState;\
+    VOS_TRACE (VOS_MODULE_ID_SME, VOS_TRACE_LEVEL_DEBUG, \
+       FL("Session id(%d) Neighbor Roam Transition from state %s ==> %s"), \
+       sessionId, \
+       csrNeighborRoamStateToString ( \
+                pMac->roam.neighborRoamInfo[sessionId].prevNeighborRoamState), \
+       csrNeighborRoamStateToString (newState));\
 }
 
 /* ---------------------------------------------------------------------------
@@ -1455,9 +1454,9 @@ static eHalStatus csrNeighborRoamIssuePreauthReq(tpAniSirGlobal pMac,
     pNeighborRoamInfo->FTRoamInfo.numPreAuthRetries++;
 
     /* Transition the state to preauthenticating */
-    csr_neighbor_roam_state_transition(pMac,
+    CSR_NEIGHBOR_ROAM_STATE_TRANSITION(
                                      eCSR_NEIGHBOR_ROAM_STATE_PREAUTHENTICATING,
-                                     sessionId);
+                                     sessionId)
 
     return status;
 }
@@ -1565,9 +1564,9 @@ eHalStatus csrNeighborRoamPreauthRspHandler(tpAniSirGlobal pMac,
         csrLLInsertTail(&pNeighborRoamInfo->FTRoamInfo.preAuthDoneList, &pPreauthRspNode->List, LL_ACCESS_LOCK);
 
         /* Pre-auth completed successfully. Transition to PREAUTH Done state */
-        csr_neighbor_roam_state_transition(pMac,
+        CSR_NEIGHBOR_ROAM_STATE_TRANSITION(
                                           eCSR_NEIGHBOR_ROAM_STATE_PREAUTH_DONE,
-                                          sessionId);
+                                          sessionId)
         pNeighborRoamInfo->FTRoamInfo.numPreAuthRetries = 0;
 
         /*
@@ -1581,21 +1580,15 @@ eHalStatus csrNeighborRoamPreauthRspHandler(tpAniSirGlobal pMac,
         tpCsrNeighborRoamBSSInfo    pNeighborBssNode = NULL;
         tListElem                   *pEntry;
         bool is_dis_pending = false;
-        uint32_t                    retries;
-
-        retries = pMac->sta_auth_retries_for_code17 >
-                  CSR_NEIGHBOR_ROAM_MAX_NUM_PREAUTH_RETRIES ?
-                        pMac->sta_auth_retries_for_code17 :
-                        CSR_NEIGHBOR_ROAM_MAX_NUM_PREAUTH_RETRIES;
 
         smsLog(pMac, LOGE, FL("Preauth failed retry number %d, status = 0x%x"),
                pNeighborRoamInfo->FTRoamInfo.numPreAuthRetries, limStatus);
 
         /* Preauth failed. Add the bssId to the preAuth failed list MAC Address.
            Also remove the AP from roam able AP list */
-        if ((pNeighborRoamInfo->FTRoamInfo.numPreAuthRetries >= retries) ||
-            ((eSIR_LIM_MAX_STA_REACHED_ERROR == limStatus) &&
-            (pMac->sta_auth_retries_for_code17 == 0)))
+        if ((pNeighborRoamInfo->FTRoamInfo.numPreAuthRetries >=
+             CSR_NEIGHBOR_ROAM_MAX_NUM_PREAUTH_RETRIES) ||
+            (eSIR_LIM_MAX_STA_REACHED_ERROR == limStatus))
         {
             /* We are going to remove the node as it fails for more than MAX tries. Reset this count to 0 */
             pNeighborRoamInfo->FTRoamInfo.numPreAuthRetries = 0;
@@ -1646,17 +1639,7 @@ eHalStatus csrNeighborRoamPreauthRspHandler(tpAniSirGlobal pMac,
            goto abort_preauth;
         }
 
-        if (pMac->roam.pending_roam_disable)
-        {
-            smsLog(pMac, LOG1, FL("process pending roam disable"));
-            pMac->roam.configParam.isFastRoamIniFeatureEnabled = FALSE;
-            pMac->roam.pending_roam_disable = FALSE;
-            csrNeighborRoamUpdateFastRoamingEnabled(pMac, sessionId, FALSE);
-            csr_neighbor_roam_state_transition(pMac,
-                               eCSR_NEIGHBOR_ROAM_STATE_CONNECTED,
-                               sessionId);
-            goto DEQ_PREAUTH;
-        }
+
 
         /* Issue preauth request for the same/next entry */
         if (eHAL_STATUS_SUCCESS == csrNeighborRoamIssuePreauthReq(pMac,
@@ -1678,13 +1661,12 @@ abort_preauth:
              csrRoamOffloadScan(pMac, 0, ROAM_SCAN_OFFLOAD_RESTART,
                                 REASON_PREAUTH_FAILED_FOR_ALL);
           }
-          csr_neighbor_roam_state_transition(pMac,
-                eCSR_NEIGHBOR_ROAM_STATE_CONNECTED,
-                sessionId);
+          CSR_NEIGHBOR_ROAM_STATE_TRANSITION(eCSR_NEIGHBOR_ROAM_STATE_CONNECTED,
+                                             sessionId);
         } else
         {
 #endif
-          csr_neighbor_roam_state_transition(pMac,
+          CSR_NEIGHBOR_ROAM_STATE_TRANSITION(
                                            eCSR_NEIGHBOR_ROAM_STATE_REPORT_SCAN,
                                            sessionId);
 
@@ -1789,9 +1771,8 @@ csrNeighborRoamOffloadUpdatePreauthList(tpAniSirGlobal pMac,
     csrLLInsertTail(&pNeighborRoamInfo->FTRoamInfo.preAuthDoneList,
                     &pBssInfo->List, LL_ACCESS_LOCK);
 
-    csr_neighbor_roam_state_transition(pMac,
-                                       eCSR_NEIGHBOR_ROAM_STATE_PREAUTH_DONE,
-                                       sessionId);
+    CSR_NEIGHBOR_ROAM_STATE_TRANSITION(eCSR_NEIGHBOR_ROAM_STATE_PREAUTH_DONE,
+                                       sessionId)
     pNeighborRoamInfo->FTRoamInfo.numPreAuthRetries = 0;
     VOS_TRACE (VOS_MODULE_ID_SME, VOS_TRACE_LEVEL_DEBUG,
                "LFR3:Entry added to Auth Done List");
@@ -2051,19 +2032,12 @@ csrNeighborRoamProcessScanResults(tpAniSirGlobal pMac,
         pScanResultListSaved = pScanResultList;
         while (NULL != (pScanResult = csrScanResultGetNext(pMac,
                                                       *pScanResultList))) {
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0))
-            VOS_TRACE (VOS_MODULE_ID_SME, VOS_TRACE_LEVEL_DEBUG,
-                FL("Scan result: BSSID "MAC_ADDRESS_STR" (Rssi %d, Ch:%d)"),
-                MAC_ADDR_ARRAY(pScanResult->BssDescriptor.bssId),
-                abs(pScanResult->BssDescriptor.rssi),
-                pScanResult->BssDescriptor.channelId);
-#else
             VOS_TRACE (VOS_MODULE_ID_SME, VOS_TRACE_LEVEL_DEBUG,
                 FL("Scan result: BSSID "MAC_ADDRESS_STR" (Rssi %ld, Ch:%d)"),
                 MAC_ADDR_ARRAY(pScanResult->BssDescriptor.bssId),
-                (long int)abs(pScanResult->BssDescriptor.rssi),
+                abs(pScanResult->BssDescriptor.rssi),
                 pScanResult->BssDescriptor.channelId);
-#endif
+
             if ((VOS_TRUE == vos_mem_compare(pScanResult->BssDescriptor.bssId,
                 pNeighborRoamInfo->currAPbssid, sizeof(tSirMacAddr))) ||
                 ((eSME_ROAM_TRIGGER_SCAN == pNeighborRoamInfo->cfgRoamEn) &&
@@ -2319,25 +2293,14 @@ csrNeighborRoamProcessScanResults(tpAniSirGlobal pMac,
                 && !csrRoamIsRoamOffloadScanEnabled(pMac)
 #endif
             ) {
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0))
                 VOS_TRACE (VOS_MODULE_ID_SME, VOS_TRACE_LEVEL_INFO,
                            "%s: [INFOLOG] potential candidate to roam "
-                           "immediately (diff=%d, expected=%d)",
+                           "immediately (diff=%ld, expected=%d)",
                            __func__,
                            abs(abs(CurrAPRssi) -
                                 abs(pScanResult->BssDescriptor.rssi)),
                            immediateRoamRssiDiff);
                 roamNow = eANI_BOOLEAN_TRUE;
-#else
-                VOS_TRACE (VOS_MODULE_ID_SME, VOS_TRACE_LEVEL_INFO,
-                           "%s: [INFOLOG] potential candidate to roam "
-                           "immediately (diff=%ld, expected=%d)",
-                           __func__,
-                           (long int)abs(abs(CurrAPRssi) -
-                                         abs(pScanResult->BssDescriptor.rssi)),
-                           immediateRoamRssiDiff);
-                roamNow = eANI_BOOLEAN_TRUE;
-#endif
             }
 #ifdef WLAN_FEATURE_ROAM_SCAN_OFFLOAD
             /*
@@ -2501,8 +2464,7 @@ static VOS_STATUS csrNeighborRoamHandleEmptyScanResult(tpAniSirGlobal pMac,
 #endif
 
     /* Transition to CONNECTED state */
-    csr_neighbor_roam_state_transition(pMac,
-                                       eCSR_NEIGHBOR_ROAM_STATE_CONNECTED,
+    CSR_NEIGHBOR_ROAM_STATE_TRANSITION(eCSR_NEIGHBOR_ROAM_STATE_CONNECTED,
                                        sessionId);
 
     /* Reset all the necessary variables before transitioning to the CONNECTED state */
@@ -2693,9 +2655,9 @@ static eHalStatus csrNeighborRoamProcessScanComplete (tpAniSirGlobal pMac,
                     if (pNeighborRoamInfo->is11rAssoc) {
                         /* Valid APs are found after scan. Now we can initiate
                            pre-authentication */
-                        csr_neighbor_roam_state_transition(pMac,
+                        CSR_NEIGHBOR_ROAM_STATE_TRANSITION(
                                            eCSR_NEIGHBOR_ROAM_STATE_REPORT_SCAN,
-                                           sessionId);
+                                           sessionId)
                     } else
 #endif
 #ifdef FEATURE_WLAN_ESE
@@ -2707,9 +2669,9 @@ static eHalStatus csrNeighborRoamProcessScanComplete (tpAniSirGlobal pMac,
                     if (pNeighborRoamInfo->isESEAssoc) {
                         /* Valid APs are found after scan. Now we can initiate
                            pre-authentication */
-                        csr_neighbor_roam_state_transition(pMac,
+                        CSR_NEIGHBOR_ROAM_STATE_TRANSITION(
                                            eCSR_NEIGHBOR_ROAM_STATE_REPORT_SCAN,
-                                           sessionId);
+                                           sessionId)
                     } else
 #endif
 #ifdef FEATURE_WLAN_LFR
@@ -2721,9 +2683,9 @@ static eHalStatus csrNeighborRoamProcessScanComplete (tpAniSirGlobal pMac,
                     if (csrRoamIsFastRoamEnabled(pMac, sessionId)) {
                         /* Valid APs are found after scan. Now we can initiate
                            pre-authentication */
-                        csr_neighbor_roam_state_transition(pMac,
+                        CSR_NEIGHBOR_ROAM_STATE_TRANSITION(
                                            eCSR_NEIGHBOR_ROAM_STATE_REPORT_SCAN,
-                                           sessionId);
+                                           sessionId)
                     } else
 #endif
                     {
@@ -2891,7 +2853,7 @@ if (csrRoamIsRoamOffloadScanEnabled(pMac))
                                  REASON_NO_CAND_FOUND_OR_NOT_ROAMING_NOW);
            }
         }
-       csr_neighbor_roam_state_transition(pMac, eCSR_NEIGHBOR_ROAM_STATE_CONNECTED,
+       CSR_NEIGHBOR_ROAM_STATE_TRANSITION(eCSR_NEIGHBOR_ROAM_STATE_CONNECTED,
                                           sessionId);
     }
    }
@@ -3226,7 +3188,7 @@ eHalStatus csrNeighborRoamIssueBgScanRequest(tpAniSirGlobal pMac,
     vos_mem_free(scanReq.SSIDs.SSIDList);
     if (1 == pBgScanParams->ChannelInfo.numOfChannels)
         NEIGHBOR_ROAM_DEBUG(pMac, LOG1,
-                FL("Channel List Address = %pK, Actual index = %d"),
+                FL("Channel List Address = %p, Actual index = %d"),
                 &pNeighborRoamInfo->roamChannelInfo.currentChannelListInfo.ChannelList[0],
                 pNeighborRoamInfo->roamChannelInfo.currentChanIndex);
 
@@ -3277,7 +3239,7 @@ eHalStatus csrNeighborRoamPerformBgScan(tpAniSirGlobal pMac, tANI_U8 sessionId)
     if (pNeighborRoamInfo->roamChannelInfo.currentChannelListInfo.ChannelList
         &&
      pNeighborRoamInfo->roamChannelInfo.currentChannelListInfo.numOfChannels) {
-        NEIGHBOR_ROAM_DEBUG(pMac, LOG1, FL("Channel List Address = %pK"), &pNeighborRoamInfo->roamChannelInfo.currentChannelListInfo.ChannelList[0]);
+        NEIGHBOR_ROAM_DEBUG(pMac, LOG1, FL("Channel List Address = %p"), &pNeighborRoamInfo->roamChannelInfo.currentChannelListInfo.ChannelList[0]);
     }
     else
     {
@@ -3536,9 +3498,9 @@ void csrNeighborRoamEmptyScanRefreshTimerCallback(void *context)
         /* Increment the neighbor report retry count after sending the neighbor request successfully */
         pNeighborRoamInfo->FTRoamInfo.currentNeighborRptRetryNum++;
         pNeighborRoamInfo->FTRoamInfo.neighborRptPending = eANI_BOOLEAN_TRUE;
-        csr_neighbor_roam_state_transition(pMac,
+        CSR_NEIGHBOR_ROAM_STATE_TRANSITION(
                                           eCSR_NEIGHBOR_ROAM_STATE_REPORT_QUERY,
-                                          sessionId);
+                                          sessionId)
     } else
 #endif
     {
@@ -3618,9 +3580,9 @@ void csrNeighborRoamResultsRefreshTimerCallback(void *context)
         /* Increment the neighbor report retry count after sending the neighbor request successfully */
         pNeighborRoamInfo->FTRoamInfo.currentNeighborRptRetryNum++;
         pNeighborRoamInfo->FTRoamInfo.neighborRptPending = eANI_BOOLEAN_TRUE;
-        csr_neighbor_roam_state_transition(pMac,
+        CSR_NEIGHBOR_ROAM_STATE_TRANSITION(
                                           eCSR_NEIGHBOR_ROAM_STATE_REPORT_QUERY,
-                                          sessionId);
+                                          sessionId)
     }
     else
 #endif
@@ -3881,7 +3843,7 @@ VOS_STATUS csrNeighborRoamCreateChanListFromNeighborReport(tpAniSirGlobal pMac,
                 break;
         }
 
-        if ((i == numChannels) && (numChannels < MAX_BSS_IN_NEIGHBOR_RPT))
+        if (i == numChannels)
         {
             if (pNeighborBssDesc->pNeighborBssDescription->channel)
             {
@@ -4033,9 +3995,8 @@ void csrNeighborRoamRRMNeighborReportResult(void *context, VOS_STATUS vosStatus)
                 }
                 pNeighborRoamInfo->FTRoamInfo.currentNeighborRptRetryNum = 0;
                 /* Neighbor scan timer started. Transition to REPORT_SCAN state */
-                csr_neighbor_roam_state_transition(pMac,
-                                                   eCSR_NEIGHBOR_ROAM_STATE_REPORT_SCAN,
-                                                   sessionId);
+                CSR_NEIGHBOR_ROAM_STATE_TRANSITION(eCSR_NEIGHBOR_ROAM_STATE_REPORT_SCAN,
+                                                   sessionId)
             }
             else
             {
@@ -4433,7 +4394,7 @@ VOS_STATUS csrNeighborRoamTransitToCFGChanScan(tpAniSirGlobal pMac,
             csrNeighborRoamPerformContiguousBgScan(pMac, sessionId);
 
             /* Transition to CFG_CHAN_LIST_SCAN */
-            csr_neighbor_roam_state_transition(pMac,
+            CSR_NEIGHBOR_ROAM_STATE_TRANSITION(
                                     eCSR_NEIGHBOR_ROAM_STATE_CFG_CHAN_LIST_SCAN,
                                     sessionId);
 
@@ -4639,9 +4600,9 @@ VOS_STATUS csrNeighborRoamTransitToCFGChanScan(tpAniSirGlobal pMac,
     csrNeighborRoamPurgePreauthFailedList(pMac);
 
     /* Transition to CFG_CHAN_LIST_SCAN_STATE */
-    csr_neighbor_roam_state_transition(pMac,
+    CSR_NEIGHBOR_ROAM_STATE_TRANSITION(
                                     eCSR_NEIGHBOR_ROAM_STATE_CFG_CHAN_LIST_SCAN,
-                                    sessionId);
+                                    sessionId)
 
     return VOS_STATUS_SUCCESS;
 }
@@ -4672,9 +4633,8 @@ VOS_STATUS  csrNeighborRoamNeighborLookupUpEvent(tpAniSirGlobal pMac,
     /* Recheck whether the below check is needed. */
     if ((pNeighborRoamInfo->neighborRoamState != eCSR_NEIGHBOR_ROAM_STATE_CONNECTED)
         && (pNeighborRoamInfo->neighborRoamState != eCSR_NEIGHBOR_ROAM_STATE_REASSOCIATING))
-        csr_neighbor_roam_state_transition(pMac,
-                                           eCSR_NEIGHBOR_ROAM_STATE_CONNECTED,
-                                           sessionId);
+        CSR_NEIGHBOR_ROAM_STATE_TRANSITION(eCSR_NEIGHBOR_ROAM_STATE_CONNECTED,
+                                           sessionId)
 #ifdef FEATURE_WLAN_LFR
     if (!csrRoamIsFastRoamEnabled(pMac, sessionId)) {
         smsLog(pMac, LOGE, FL("LookUp event received when fast roam is "
@@ -4779,9 +4739,8 @@ VOS_STATUS  csrNeighborRoamNeighborLookupDownEvent(tpAniSirGlobal pMac,
                 /* Increment the neighbor report retry count after sending the neighbor request successfully */
                 pNeighborRoamInfo->FTRoamInfo.currentNeighborRptRetryNum++;
                 pNeighborRoamInfo->FTRoamInfo.neighborRptPending = eANI_BOOLEAN_TRUE;
-                csr_neighbor_roam_state_transition(pMac,
-                                                   eCSR_NEIGHBOR_ROAM_STATE_REPORT_QUERY,
-                                                   sessionId);
+                CSR_NEIGHBOR_ROAM_STATE_TRANSITION(eCSR_NEIGHBOR_ROAM_STATE_REPORT_QUERY,
+                                                   sessionId)
             }
             else
 #endif
@@ -5040,7 +4999,7 @@ eHalStatus csrNeighborRoamIndicateDisconnect(tpAniSirGlobal pMac,
                  * Otherwise, we will be stuck in reassoc state which will
                  * in-turn block scans.
                  */
-                csr_neighbor_roam_state_transition(pMac,
+                CSR_NEIGHBOR_ROAM_STATE_TRANSITION(
                                                   eCSR_NEIGHBOR_ROAM_STATE_INIT,
                                                   sessionId);
                 pNeighborRoamInfo->roamChannelInfo.IAPPNeighborListReceived = eANI_BOOLEAN_FALSE;
@@ -5063,9 +5022,8 @@ eHalStatus csrNeighborRoamIndicateDisconnect(tpAniSirGlobal pMac,
             break;
 
         case eCSR_NEIGHBOR_ROAM_STATE_CONNECTED:
-            csr_neighbor_roam_state_transition(pMac,
-                                               eCSR_NEIGHBOR_ROAM_STATE_INIT,
-                                               sessionId);
+            CSR_NEIGHBOR_ROAM_STATE_TRANSITION(eCSR_NEIGHBOR_ROAM_STATE_INIT,
+                                               sessionId)
             pNeighborRoamInfo->roamChannelInfo.IAPPNeighborListReceived = eANI_BOOLEAN_FALSE;
             csrNeighborRoamResetConnectedStateControlInfo(pMac, sessionId);
 #ifdef WLAN_FEATURE_ROAM_SCAN_OFFLOAD
@@ -5079,8 +5037,7 @@ eHalStatus csrNeighborRoamIndicateDisconnect(tpAniSirGlobal pMac,
             break;
 
         case eCSR_NEIGHBOR_ROAM_STATE_CFG_CHAN_LIST_SCAN:
-            csr_neighbor_roam_state_transition(pMac,
-                                               eCSR_NEIGHBOR_ROAM_STATE_INIT,
+            CSR_NEIGHBOR_ROAM_STATE_TRANSITION(eCSR_NEIGHBOR_ROAM_STATE_INIT,
                                                sessionId);
             pNeighborRoamInfo->roamChannelInfo.IAPPNeighborListReceived = eANI_BOOLEAN_FALSE;
             csrNeighborRoamResetCfgListChanScanControlInfo(pMac, sessionId);
@@ -5100,9 +5057,8 @@ eHalStatus csrNeighborRoamIndicateDisconnect(tpAniSirGlobal pMac,
             vos_timer_stop(&pSession->ftSmeContext.preAuthReassocIntvlTimer);
         case eCSR_NEIGHBOR_ROAM_STATE_REPORT_SCAN:
         case eCSR_NEIGHBOR_ROAM_STATE_PREAUTHENTICATING:
-            csr_neighbor_roam_state_transition(pMac,
-                                               eCSR_NEIGHBOR_ROAM_STATE_INIT,
-                                               sessionId);
+            CSR_NEIGHBOR_ROAM_STATE_TRANSITION(eCSR_NEIGHBOR_ROAM_STATE_INIT,
+                                               sessionId)
             pNeighborRoamInfo->roamChannelInfo.IAPPNeighborListReceived = eANI_BOOLEAN_FALSE;
             csrNeighborRoamResetPreauthControlInfo(pMac, sessionId);
             csrNeighborRoamResetReportScanStateControlInfo(pMac, sessionId);
@@ -5121,9 +5077,8 @@ eHalStatus csrNeighborRoamIndicateDisconnect(tpAniSirGlobal pMac,
                                  macTraceGetNeighbourRoamState(
                                  pNeighborRoamInfo->neighborRoamState));
             NEIGHBOR_ROAM_DEBUG(pMac, LOGW, FL("Transitioning to INIT state"));
-            csr_neighbor_roam_state_transition(pMac,
-                                               eCSR_NEIGHBOR_ROAM_STATE_INIT,
-                                               sessionId);
+            CSR_NEIGHBOR_ROAM_STATE_TRANSITION(eCSR_NEIGHBOR_ROAM_STATE_INIT,
+                                               sessionId)
             pNeighborRoamInfo->roamChannelInfo.IAPPNeighborListReceived = eANI_BOOLEAN_FALSE;
 #ifdef WLAN_FEATURE_ROAM_SCAN_OFFLOAD
             pNeighborRoamInfo->uOsRequestedHandoff = 0;
@@ -5166,7 +5121,7 @@ eHalStatus csrNeighborRoamIndicateConnect(tpAniSirGlobal pMac,
     eHalStatus  status = eHAL_STATUS_SUCCESS;
     VOS_STATUS  vstatus;
 #ifdef WLAN_FEATURE_ROAM_OFFLOAD
-    tCsrRoamInfo *roam_info;
+    tCsrRoamInfo roamInfo;
     tCsrRoamSession *pSession = &pMac->roam.roamSession[sessionId];
 #endif
     tpFTRoamCallbackUsrCtx  pUsrCtx;
@@ -5232,26 +5187,17 @@ eHalStatus csrNeighborRoamIndicateConnect(tpAniSirGlobal pMac,
            }
            pMsg->messageType =
                         pal_cpu_to_be16((tANI_U16)eWNI_SME_SET_BCN_FILTER_REQ);
-           pMsg->length = pal_cpu_to_be16(sizeof(
-               tSirSetActiveModeSetBncFilterReq));
+           pMsg->length = pal_cpu_to_be16(sizeof( tANI_U8));
            pMsg->seesionId = sessionId;
-           vos_mem_copy(pMsg->bssid,
-               pMac->roam.roamSession[sessionId].connectedProfile.bssid,
-               sizeof(tSirMacAddr));
            status = palSendMBMessage(pMac->hHdd, pMsg );
         }
 #endif
-        roam_info = vos_mem_malloc(sizeof(*roam_info));
-        if (!roam_info)
-            return eHAL_STATUS_FAILED_ALLOC;
-
-        vos_mem_copy(&roam_info->peerMac,
+        vos_mem_copy(&roamInfo.peerMac,
                    pMac->roam.roamSession[sessionId].connectedProfile.bssid,6);
-        roam_info->roamSynchInProgress =
+        roamInfo.roamSynchInProgress =
                    pSession->roamOffloadSynchParams.bRoamSynchInProgress;
-        csrRoamCallCallback(pMac, sessionId, roam_info, 0,
+        csrRoamCallCallback(pMac, sessionId, &roamInfo, 0,
                    eCSR_ROAM_SET_KEY_COMPLETE, eCSR_ROAM_RESULT_AUTHENTICATED);
-        vos_mem_free(roam_info);
     }
 #endif
 
@@ -5261,9 +5207,9 @@ eHalStatus csrNeighborRoamIndicateConnect(tpAniSirGlobal pMac,
             if (VOS_STATUS_SUCCESS != vosStatus)
             {
                 /* Just transition the state to INIT state. Rest of the clean up happens when we get next connect indication */
-                csr_neighbor_roam_state_transition(pMac,
+                CSR_NEIGHBOR_ROAM_STATE_TRANSITION(
                                                   eCSR_NEIGHBOR_ROAM_STATE_INIT,
-                                                  sessionId);
+                                                  sessionId)
                 pNeighborRoamInfo->roamChannelInfo.IAPPNeighborListReceived = eANI_BOOLEAN_FALSE;
 #ifdef WLAN_FEATURE_ROAM_SCAN_OFFLOAD
                 pNeighborRoamInfo->uOsRequestedHandoff = 0;
@@ -5283,7 +5229,7 @@ eHalStatus csrNeighborRoamIndicateConnect(tpAniSirGlobal pMac,
             if (eCSR_NEIGHBOR_ROAM_STATE_INIT == pNeighborRoamInfo->neighborRoamState)
                 csrInitOccupiedChannelsList(pMac, sessionId);
 #endif
-            csr_neighbor_roam_state_transition(pMac,
+            CSR_NEIGHBOR_ROAM_STATE_TRANSITION(
                                              eCSR_NEIGHBOR_ROAM_STATE_CONNECTED,
                                              sessionId);
 
@@ -5345,13 +5291,6 @@ eHalStatus csrNeighborRoamIndicateConnect(tpAniSirGlobal pMac,
                                 pNeighborRoamInfo->isESEAssoc, init_ft_flag);
 
 #endif
-
-            if (pMac->roam.pending_roam_disable)
-            {
-                smsLog(pMac, LOG1, FL("process pending roam disable"));
-                pMac->roam.configParam.isFastRoamIniFeatureEnabled = FALSE;
-                pMac->roam.pending_roam_disable = FALSE;
-            }
 
 #ifdef FEATURE_WLAN_LFR
             // If "Legacy Fast Roaming" is enabled
@@ -5689,9 +5628,7 @@ eHalStatus csrNeighborRoamInit(tpAniSirGlobal pMac, tANI_U8 sessionId)
     /* Initialize this with the current tick count */
     pNeighborRoamInfo->scanRequestTimeStamp = vos_timer_get_system_time();
 
-    csr_neighbor_roam_state_transition(pMac,
-                                       eCSR_NEIGHBOR_ROAM_STATE_INIT,
-                                       sessionId);
+    CSR_NEIGHBOR_ROAM_STATE_TRANSITION(eCSR_NEIGHBOR_ROAM_STATE_INIT, sessionId)
     pNeighborRoamInfo->roamChannelInfo.IAPPNeighborListReceived = eANI_BOOLEAN_FALSE;
     /* Set the Last Sent Cmd as RSO_STOP */
     pNeighborRoamInfo->lastSentCmd = ROAM_SCAN_OFFLOAD_STOP;
@@ -5765,9 +5702,8 @@ void csrNeighborRoamClose(tpAniSirGlobal pMac, tANI_U8 sessionId)
     csrLLClose(&pNeighborRoamInfo->FTRoamInfo.preAuthDoneList);
 #endif /* WLAN_FEATURE_VOWIFI_11R */
 
-    csr_neighbor_roam_state_transition(pMac,
-                                       eCSR_NEIGHBOR_ROAM_STATE_CLOSED,
-                                       sessionId);
+    CSR_NEIGHBOR_ROAM_STATE_TRANSITION(eCSR_NEIGHBOR_ROAM_STATE_CLOSED,
+                                       sessionId)
 
     return;
 }
@@ -5787,7 +5723,7 @@ void csrNeighborRoamClose(tpAniSirGlobal pMac, tANI_U8 sessionId)
 ---------------------------------------------------------------------------*/
 void csrNeighborRoamRequestHandoff(tpAniSirGlobal pMac, tANI_U8 sessionId)
 {
-    tCsrRoamInfo *roam_info;
+    tCsrRoamInfo roamInfo;
     tpCsrNeighborRoamControlInfo pNeighborRoamInfo =
                                     &pMac->roam.neighborRoamInfo[sessionId];
     tCsrNeighborRoamBSSInfo      handoffNode;
@@ -5820,16 +5756,13 @@ void csrNeighborRoamRequestHandoff(tpAniSirGlobal pMac, tANI_U8 sessionId)
                FL("HANDOFF CANDIDATE BSSID "MAC_ADDRESS_STR),
                MAC_ADDR_ARRAY(handoffNode.pBssDescription->bssId));
 
-    roam_info = vos_mem_malloc(sizeof(*roam_info));
-    if (!roam_info)
-        return;
-    csrRoamCallCallback(pMac, sessionId, roam_info, roamId, eCSR_ROAM_FT_START,
+    vos_mem_zero(&roamInfo, sizeof(tCsrRoamInfo));
+    csrRoamCallCallback(pMac, sessionId, &roamInfo, roamId, eCSR_ROAM_FT_START,
                         eSIR_SME_SUCCESS);
 
-    vos_mem_zero(roam_info, sizeof(tCsrRoamInfo));
-    csr_neighbor_roam_state_transition(pMac,
-                                       eCSR_NEIGHBOR_ROAM_STATE_REASSOCIATING,
-                                       sessionId);
+    vos_mem_zero(&roamInfo, sizeof(tCsrRoamInfo));
+    CSR_NEIGHBOR_ROAM_STATE_TRANSITION(eCSR_NEIGHBOR_ROAM_STATE_REASSOCIATING,
+                                       sessionId)
 
 #ifdef FEATURE_WLAN_LFR_METRICS
     /* LFR metrics - pre-auth completion metric.
@@ -5861,7 +5794,6 @@ void csrNeighborRoamRequestHandoff(tpAniSirGlobal pMac, tANI_U8 sessionId)
     if (eHAL_STATUS_SUCCESS != status) {
         VOS_TRACE(VOS_MODULE_ID_SME, VOS_TRACE_LEVEL_ERROR,
                FL("csrRoamCopyConnectedProfile returned failed %d"), status);
-        vos_mem_free(roam_info);
         return;
     }
     vos_mem_copy(pNeighborRoamInfo->csrNeighborRoamProfile.BSSIDs.bssid, handoffNode.pBssDescription->bssId, sizeof(tSirMacAddr));
@@ -5872,20 +5804,18 @@ void csrNeighborRoamRequestHandoff(tpAniSirGlobal pMac, tANI_U8 sessionId)
     if(!HAL_STATUS_SUCCESS(csrRoamIssueDisassociateCmd(pMac, sessionId, eCSR_DISCONNECT_REASON_HANDOFF)))
     {
         smsLog(pMac, LOGW, "csrRoamHandoffRequested:  fail to issue disassociate");
-        vos_mem_free(roam_info);
         return;
     }
 
     /* Notify HDD for handoff, providing the BSSID too */
-    roam_info->reasonCode = eCsrRoamReasonBetterAP;
+    roamInfo.reasonCode = eCsrRoamReasonBetterAP;
 
-    vos_mem_copy(roam_info->bssid,
+    vos_mem_copy(roamInfo.bssid,
                  handoffNode.pBssDescription->bssId,
                  sizeof( tCsrBssid ));
 
-    csrRoamCallCallback(pMac, sessionId, roam_info, 0,
+    csrRoamCallCallback(pMac, sessionId, &roamInfo, 0,
                         eCSR_ROAM_ROAMING_START, eCSR_ROAM_RESULT_NONE);
-    vos_mem_free(roam_info);
 
     return;
 }
@@ -6053,9 +5983,7 @@ void csrNeighborRoamTranistionPreauthDoneToDisconnected(tpAniSirGlobal pMac,
     vos_timer_stop(&pSession->ftSmeContext.preAuthReassocIntvlTimer);
 
     // Transition to init state
-    csr_neighbor_roam_state_transition(pMac,
-                                       eCSR_NEIGHBOR_ROAM_STATE_INIT,
-                                       sessionId);
+    CSR_NEIGHBOR_ROAM_STATE_TRANSITION(eCSR_NEIGHBOR_ROAM_STATE_INIT, sessionId)
     pNeighborRoamInfo->roamChannelInfo.IAPPNeighborListReceived = eANI_BOOLEAN_FALSE;
 #ifdef WLAN_FEATURE_ROAM_SCAN_OFFLOAD
     pNeighborRoamInfo->uOsRequestedHandoff = 0;
@@ -6374,19 +6302,14 @@ eHalStatus csrNeighborRoamHandoffReqHdlr(tpAniSirGlobal pMac, void* pMsg)
                              pHandoffReqInfo->bssid,
                              6);
                 pNeighborRoamInfo->uOsRequestedHandoff = 1;
-                if (pNeighborRoamInfo->lastSentCmd != ROAM_SCAN_OFFLOAD_STOP)
+                status = csrRoamOffloadScan(pMac, sessionId,
+                                            ROAM_SCAN_OFFLOAD_STOP,
+                                            REASON_OS_REQUESTED_ROAMING_NOW);
+                if (eHAL_STATUS_SUCCESS != status)
                 {
-                    status = csrRoamOffloadScan(pMac, sessionId,
-                                                ROAM_SCAN_OFFLOAD_STOP,
-                                                REASON_OS_REQUESTED_ROAMING_NOW);
-                    if (eHAL_STATUS_SUCCESS != status)
-                    {
-                        smsLog(pMac, LOGE, FL("csrRoamOffloadScan failed"));
-                        pNeighborRoamInfo->uOsRequestedHandoff = 0;
-                    }
+                    smsLog(pMac, LOGE, FL("csrRoamOffloadScan failed"));
+                    pNeighborRoamInfo->uOsRequestedHandoff = 0;
                 }
-                else
-                    csrNeighborRoamProceedWithHandoffReq(pMac, sessionId);
             }
             else
             {

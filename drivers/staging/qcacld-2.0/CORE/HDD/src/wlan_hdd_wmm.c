@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013-2017, 2019 The Linux Foundation. All rights reserved.
+ * Copyright (c) 2013-2016 The Linux Foundation. All rights reserved.
  *
  * Previously licensed under the ISC license by Qualcomm Atheros, Inc.
  *
@@ -300,7 +300,7 @@ static void hdd_wmm_free_context (hdd_wmm_qos_context_t* pQosContext)
    hdd_adapter_t* pAdapter;
 
    VOS_TRACE(VOS_MODULE_ID_HDD, WMM_TRACE_LEVEL_INFO_LOW,
-             "%s: Entered, context %pK",
+             "%s: Entered, context %p",
              __func__, pQosContext);
 
    if (unlikely((NULL == pQosContext) ||
@@ -348,7 +348,7 @@ static void hdd_wmm_notify_app (hdd_wmm_qos_context_t* pQosContext)
    char buf[MAX_NOTIFY_LEN+1];
 
    VOS_TRACE(VOS_MODULE_ID_HDD, WMM_TRACE_LEVEL_INFO_LOW,
-             "%s: Entered, context %pK",
+             "%s: Entered, context %p",
              __func__, pQosContext);
 
    if (unlikely((NULL == pQosContext) ||
@@ -408,7 +408,7 @@ void hdd_wmm_inactivity_timer_cb( v_PVOID_t pUserData )
     pAdapter = pQosContext->pAdapter;
     if ((NULL == pAdapter) || (WLAN_HDD_ADAPTER_MAGIC != pAdapter->magic)) {
        VOS_TRACE(VOS_MODULE_ID_HDD, VOS_TRACE_LEVEL_ERROR,
-                  FL("invalid pAdapter: %pK"), pAdapter);
+                  FL("invalid pAdapter: %p"), pAdapter);
         return;
     }
     pAc = &pAdapter->hddWmmStatus.wmmAcStatus[acType];
@@ -578,7 +578,7 @@ static eHalStatus hdd_wmm_sme_callback (tHalHandle hHal,
    VOS_STATUS status;
 
    VOS_TRACE(VOS_MODULE_ID_HDD, WMM_TRACE_LEVEL_INFO_LOW,
-             "%s: Entered, context %pK",
+             "%s: Entered, context %p",
              __func__, pQosContext);
 
    if (unlikely((NULL == pQosContext) ||
@@ -595,7 +595,7 @@ static eHalStatus hdd_wmm_sme_callback (tHalHandle hHal,
    pAc = &pAdapter->hddWmmStatus.wmmAcStatus[acType];
 
    VOS_TRACE(VOS_MODULE_ID_HDD, WMM_TRACE_LEVEL_INFO_LOW,
-             "%s: status %d flowid %d info %pK",
+             "%s: status %d flowid %d info %p",
              __func__, smeStatus, qosFlowId, pCurrentQosInfo);
 
    switch (smeStatus)
@@ -1260,7 +1260,7 @@ static void __hdd_wmm_do_implicit_qos(struct work_struct *work)
    hdd_context_t *hdd_ctx;
 
    VOS_TRACE(VOS_MODULE_ID_HDD, WMM_TRACE_LEVEL_INFO_LOW,
-             "%s: Entered, context %pK",
+             "%s: Entered, context %p",
              __func__, pQosContext);
 
    if (unlikely(HDD_WMM_CTX_MAGIC != pQosContext->magic))
@@ -1281,7 +1281,7 @@ static void __hdd_wmm_do_implicit_qos(struct work_struct *work)
    pAc = &pAdapter->hddWmmStatus.wmmAcStatus[acType];
 
    VOS_TRACE(VOS_MODULE_ID_HDD, WMM_TRACE_LEVEL_INFO_LOW,
-             "%s: pAdapter %pK acType %d",
+             "%s: pAdapter %p acType %d",
              __func__, pAdapter, acType);
 
    if (!pAc->wmmAcAccessNeeded)
@@ -1837,20 +1837,14 @@ hdd_wmm_classify_pkt(hdd_adapter_t* pAdapter, struct sk_buff *skb,
 
   @return         : Qdisc queue index
   ===========================================================================*/
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4,19,0))
-uint16_t hdd_hostapd_select_queue(struct net_device * dev, struct sk_buff *skb,
-				  struct net_device *sb_dev,
-				  select_queue_fallback_t fallback)
-#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(3,14,0))
-uint16_t hdd_hostapd_select_queue(struct net_device * dev, struct sk_buff *skb,
-				  void *accel_priv,
-				  select_queue_fallback_t fallback)
-#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(3,13,0))
-uint16_t hdd_hostapd_select_queue(struct net_device * dev, struct sk_buff *skb,
-				  void *accel_priv)
-#else
-uint16_t hdd_hostapd_select_queue(struct net_device * dev, struct sk_buff *skb)
+v_U16_t hdd_hostapd_select_queue(struct net_device * dev, struct sk_buff *skb
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(3,13,0))
+                                 , void *accel_priv
 #endif
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(3,14,0))
+                                 , select_queue_fallback_t fallback
+#endif
+)
 {
    WLANTL_ACEnumType ac;
    sme_QosWmmUpType up = SME_QOS_WMM_UP_BE;
@@ -2030,7 +2024,7 @@ VOS_STATUS hdd_wmm_acquire_access( hdd_adapter_t* pAdapter,
 
    // we need to establish implicit QoS
    VOS_TRACE(VOS_MODULE_ID_HDD, WMM_TRACE_LEVEL_INFO,
-             "%s: Need to schedule implicit QoS for TL AC %d, pAdapter is %pK",
+             "%s: Need to schedule implicit QoS for TL AC %d, pAdapter is %p",
              __func__, acType, pAdapter);
 
    pAdapter->hddWmmStatus.wmmAcStatus[acType].wmmAcAccessNeeded = VOS_TRUE;
@@ -2057,7 +2051,7 @@ VOS_STATUS hdd_wmm_acquire_access( hdd_adapter_t* pAdapter,
              hdd_wmm_do_implicit_qos);
 
    VOS_TRACE(VOS_MODULE_ID_HDD, WMM_TRACE_LEVEL_INFO,
-             "%s: Scheduling work for AC %d, context %pK",
+             "%s: Scheduling work for AC %d, context %p",
              __func__, acType, pQosContext);
 
    schedule_work(&pQosContext->wmmAcSetupImplicitQos);
@@ -2514,7 +2508,7 @@ hdd_wlan_wmm_status_e hdd_wmm_addts( hdd_adapter_t* pAdapter,
    pQosContext->magic = HDD_WMM_CTX_MAGIC;
 
    VOS_TRACE(VOS_MODULE_ID_HDD, WMM_TRACE_LEVEL_INFO,
-             "%s: Setting up QoS, context %pK",
+             "%s: Setting up QoS, context %p",
              __func__, pQosContext);
 
    mutex_lock(&pAdapter->hddWmmStatus.wmmLock);
@@ -2631,7 +2625,7 @@ hdd_wlan_wmm_status_e hdd_wmm_delts( hdd_adapter_t* pAdapter,
 
 
    VOS_TRACE(VOS_MODULE_ID_HDD, WMM_TRACE_LEVEL_INFO_LOW,
-             "%s: found handle 0x%x, flow %d, AC %d, context %pK",
+             "%s: found handle 0x%x, flow %d, AC %d, context %p",
              __func__, handle, qosFlowId, acType, pQosContext);
 
 #ifndef WLAN_MDM_CODE_REDUCTION_OPT
@@ -2678,7 +2672,6 @@ hdd_wlan_wmm_status_e hdd_wmm_delts( hdd_adapter_t* pAdapter,
    case SME_QOS_STATUS_RELEASE_FAILURE_RSP:
       // nothing we can do with the existing flow except leave it
       status = HDD_WLAN_WMM_STATUS_RELEASE_FAILED;
-      break;
 
    default:
       // we didn't get back one of the SME_QOS_STATUS_RELEASE_* status codes
@@ -2686,7 +2679,6 @@ hdd_wlan_wmm_status_e hdd_wmm_delts( hdd_adapter_t* pAdapter,
                  "%s: unexpected SME Status=%d", __func__, smeStatus );
       VOS_ASSERT(0);
       status = HDD_WLAN_WMM_STATUS_RELEASE_FAILED;
-      break;
    }
 
 #endif
@@ -2725,7 +2717,7 @@ hdd_wlan_wmm_status_e hdd_wmm_checkts( hdd_adapter_t* pAdapter,
       if (pQosContext->handle == handle)
       {
          VOS_TRACE(VOS_MODULE_ID_HDD, WMM_TRACE_LEVEL_INFO_LOW,
-                   "%s: found handle 0x%x, context %pK",
+                   "%s: found handle 0x%x, context %p",
                    __func__, handle, pQosContext);
 
          status = pQosContext->lastStatus;

@@ -54,16 +54,13 @@ config WLAN_SYNC_TSF
 	bool "Enable QCOM sync multi devices tsf feature"
 	default n
 
+config WLAN_FEATURE_MEMDUMP
+	bool "Enable MEMDUMP feature"
+	default n
 
 config WLAN_OFFLOAD_PACKETS
 	bool "Enable offload packets feature"
 	default n
-
-config QCACLD_WLAN_MBSSID
-	bool "Enable per-interface SoftAP contexts"
-	default n
-	help
-	  Enable separate SoftAP contexts for AP and P2P operation.
 
 config QCA_WIFI_AUTOMOTIVE_CONC
 	bool "Enable 3 port concurrency feature"
@@ -71,6 +68,10 @@ config QCA_WIFI_AUTOMOTIVE_CONC
 
 config WLAN_UDP_RESPONSE_OFFLOAD
 	bool "Enable UDP response offload feature"
+	default n
+
+config WLAN_FEATURE_RX_WAKELOCK
+	bool "Enable RX wake lock feature"
 	default n
 
 config WLAN_WOW_PULSE

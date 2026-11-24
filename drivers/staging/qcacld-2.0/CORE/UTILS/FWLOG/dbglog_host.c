@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013-2018 The Linux Foundation. All rights reserved.
+ * Copyright (c) 2013-2016 The Linux Foundation. All rights reserved.
  *
  * Previously licensed under the ISC license by Qualcomm Atheros, Inc.
  *
@@ -42,9 +42,6 @@
 #include <wlan_hdd_wext.h>
 #include <net/sock.h>
 #include <linux/netlink.h>
-#ifdef CNSS_GENL
-#include <net/cnss_nl.h>
-#endif
 
 #ifdef WLAN_OPEN_SOURCE
 #include <linux/debugfs.h>
@@ -190,8 +187,6 @@ const char *dbglog_get_module_str(A_UINT32 module_id)
         return "NAN20";
     case WLAN_MODULE_QBOOST:
         return "QBOOST";
-    case WLAN_MODULE_HPCS_PULSE:
-        return "HPCS";
     default:
         return "UNKNOWN";
     }
@@ -1630,68 +1625,6 @@ char * DBG_MSG_ARR[WLAN_MODULE_ID_MAX][MAX_DBG_MSGS] =
         DBG_STRING(WLAN_MODULE_QBOOST_DBGID_WLAN_PEER_NOT_FOUND),
         DBG_STRING(WLAN_MODULE_QBOOST_DEFINITION_END),
     },
-    {
-        /* WLAN_MODULE_P2P_LISTEN_OFFLOAD */
-        ""
-    },
-    {
-        /* WLAN_MODULE_HALPHY */
-        ""
-    },
-    {
-        /* WAL_MODULE_ENQ */
-        ""
-    },
-    {
-        /* WLAN_MODULE_GNSS */
-        ""
-    },
-    {
-        /* WLAN_MODULE_WAL_MEM */
-        ""
-    },
-    {
-        /* WLAN_MODULE_SCHED_ALGO */
-        ""
-    },
-    {
-        /* WLAN_MODULE_TX */
-        ""
-    },
-    {
-        /* WLAN_MODULE_RX */
-        ""
-    },
-    {
-        /* WLAN_MODULE_WLM */
-        ""
-    },
-    {
-         /* WLAN_MODULE_RU_ALLOCATOR */
-        ""
-    },
-    {
-        /* WLAN_MODULE_11K_OFFLOAD */
-        ""
-    },
-    {
-        /* WLAN_MODULE_STA_TWT */
-        ""
-    },
-    {
-        /* WLAN_MODULE_AP_TWT */
-        ""
-    },
-    {
-         /* WLAN_MODULE_UL_OFDMA */
-        ""
-    },
-    {
-        DBG_STRING(HPCS_PULSE_START),
-        DBG_STRING(HPCS_PULSE_LF_TIMER),
-        DBG_STRING(HPCS_PULSE_HF_TIMER),
-        DBG_STRING(HPCS_PULSE_POWER_SAVE),
-    },
 
 };
 
@@ -1838,6 +1771,12 @@ int dbglog_report_enable(wmi_unified_t  wmi_handle, bool isenable)
 {
     int bitmap[2] = {0};
 
+    if (isenable > TRUE) {
+        AR_DEBUG_PRINTF(ATH_DEBUG_ERR, ("dbglog_report_enable:Invalid value %d\n",
+        isenable));
+        return -EINVAL;
+    }
+
     if(isenable){
 	/* set the vap enable bitmap */
         dbglog_set_vap_enable_bitmap(wmi_handle, 0xFFFF);
@@ -1956,7 +1895,7 @@ dbglog_print_raw_data(A_UINT32 *buffer, A_UINT32 length)
     char parseArgsString[DBGLOG_PARSE_ARGS_STRING_LENGTH];
     char *dbgidString;
 
-    while (count + 1 < length) {
+    while (count < length) {
 
         debugid = DBGLOG_GET_DBGID(buffer[count + 1]);
         moduleid = DBGLOG_GET_MODULEID(buffer[count + 1]);
@@ -1968,16 +1907,12 @@ dbglog_print_raw_data(A_UINT32 *buffer, A_UINT32 length)
             OS_MEMZERO(parseArgsString, sizeof(parseArgsString));
             totalWriteLen = 0;
 
-            if (!numargs || (count + numargs + 2 > length))
-                goto skip_args_processing;
-
             for (curArgs = 0; curArgs < numargs; curArgs++){
                 // Using sprintf_s instead of sprintf, to avoid length overflow
                 writeLen = snprintf(parseArgsString + totalWriteLen, DBGLOG_PARSE_ARGS_STRING_LENGTH - totalWriteLen, "%x ", buffer[count + 2 + curArgs]);
                 totalWriteLen += writeLen;
             }
 
-skip_args_processing:
             if (debugid < MAX_DBG_MSGS){
                 dbgidString = DBG_MSG_ARR[moduleid][debugid];
                 if (dbgidString != NULL) {
@@ -2041,7 +1976,7 @@ dbglog_debugfs_raw_data(wmi_unified_t wmi_handle, const u_int8_t *buf, A_UINT32 
     /* Need to pad each record to fixed length ATH6KL_FWLOG_PAYLOAD_SIZE */
     memset(slot->payload + length, 0, ATH6KL_FWLOG_PAYLOAD_SIZE - length);
 
-    adf_os_raw_spin_lock(&fwlog->fwlog_queue.lock);
+    spin_lock(&fwlog->fwlog_queue.lock);
 
     __skb_queue_tail(&fwlog->fwlog_queue, skb);
 
@@ -2054,29 +1989,11 @@ dbglog_debugfs_raw_data(wmi_unified_t wmi_handle, const u_int8_t *buf, A_UINT32 
         kfree_skb(skb);
     }
 
-    adf_os_raw_spin_unlock(&fwlog->fwlog_queue.lock);
+    spin_unlock(&fwlog->fwlog_queue.lock);
 
     return TRUE;
 }
 #endif /* WLAN_OPEN_SOURCE */
-
-/**
- * nl_srv_bcast_fw_logs() - Wrapper func to send bcast msgs to FW logs mcast grp
- * @skb: sk buffer pointer
- *
- * Sends the bcast message to FW logs multicast group with generic nl socket
- * if CNSS_GENL is enabled. Else, use the legacy netlink socket to send.
- *
- * Return: zero on success, error code otherwise
- */
-static int nl_srv_bcast_fw_logs(struct sk_buff *skb)
-{
-#ifdef CNSS_GENL
-	return nl_srv_bcast(skb, CLD80211_MCGRP_FW_LOGS, WLAN_NL_MSG_CNSS_DIAG);
-#else
-	return nl_srv_bcast(skb);
-#endif
-}
 
 /*
  * Package the data from the fw diag WMI event handler.
@@ -2125,11 +2042,11 @@ send_fw_diag_nl_data(const u_int8_t *buffer,
         /* data buffer should offset after the nlmsg_hdr + sizeof(int) radio */
         memcpy(nlmsg_data(nlh) + sizeof(radio), buffer, len);
 
-        res = nl_srv_bcast_fw_logs(skb_out);
+        res = nl_srv_bcast(skb_out);
         if ((res < 0) && (res != -ESRCH))
         {
             AR_DEBUG_PRINTF(ATH_DEBUG_RSVD1,
-                            ("%s: nl_srv_bcast_fw_logs failed 0x%x \n", __func__, res));
+                            ("%s: nl_srv_bcast failed 0x%x \n", __func__, res));
             return res;
         }
     }
@@ -2187,13 +2104,10 @@ send_diag_netlink_data(const u_int8_t *buffer, A_UINT32 len, A_UINT32 cmd)
         slot->dropped = get_version;
         memcpy(slot->payload, buffer, len);
 
-        /* Need to pad each record to fixed length ATH6KL_FWLOG_PAYLOAD_SIZE */
-        memset(slot->payload + len, 0, ATH6KL_FWLOG_PAYLOAD_SIZE - len);
-
-        res = nl_srv_bcast_fw_logs(skb_out);
+        res = nl_srv_bcast(skb_out);
         if ((res < 0) && (res != -ESRCH)) {
             AR_DEBUG_PRINTF(ATH_DEBUG_RSVD1,
-                            ("%s: nl_srv_bcast_fw_logs failed 0x%x \n", __func__, res));
+                            ("%s: nl_srv_bcast failed 0x%x \n", __func__, res));
             return res;
         }
     }
@@ -2226,6 +2140,7 @@ dbglog_process_netlink_data(wmi_unified_t wmi_handle, const u_int8_t *buffer,
     if (vos_is_multicast_logging())
     {
         slot_len = sizeof(*slot) + ATH6KL_FWLOG_PAYLOAD_SIZE + sizeof(radio);
+
         skb_out = nlmsg_new(slot_len, GFP_KERNEL);
         if (!skb_out)
         {
@@ -2252,14 +2167,11 @@ dbglog_process_netlink_data(wmi_unified_t wmi_handle, const u_int8_t *buffer,
         slot->dropped = cpu_to_le32(dropped);
         memcpy(slot->payload, buffer, len);
 
-        /* Need to pad each record to fixed length ATH6KL_FWLOG_PAYLOAD_SIZE */
-        memset(slot->payload + len, 0, ATH6KL_FWLOG_PAYLOAD_SIZE - len);
-
-        res = nl_srv_bcast_fw_logs(skb_out);
+        res = nl_srv_bcast(skb_out);
         if ((res < 0) && (res != -ESRCH))
         {
             AR_DEBUG_PRINTF(ATH_DEBUG_RSVD1,
-                            ("%s: nl_srv_bcast_fw_logs failed 0x%x \n", __func__, res));
+                            ("%s: nl_srv_bcast failed 0x%x \n", __func__, res));
             return res;
         }
     }
@@ -2278,7 +2190,7 @@ diag_fw_handler(ol_scn_t scn, u_int8_t *data, u_int32_t datalen)
 {
 
     tp_wma_handle wma = (tp_wma_handle)scn;
-    WMI_DIAG_EVENTID_param_tlvs *param_buf;
+    wmitlv_cmd_param_info *param_buf;
     u_int8_t *datap;
     u_int32_t len = 0;
     u_int32_t *buffer;
@@ -2293,37 +2205,22 @@ diag_fw_handler(ol_scn_t scn, u_int8_t *data, u_int32_t datalen)
         len = datalen;
         wma->is_fw_assert = 0;
     } else {
-        param_buf = (WMI_DIAG_EVENTID_param_tlvs *) data;
+        param_buf = (wmitlv_cmd_param_info *) data;
         if (!param_buf) {
             AR_DEBUG_PRINTF(ATH_DEBUG_ERR,
                             ("Get NULL point message from FW\n"));
             return -1;
         }
 
-        param_buf = (WMI_DIAG_EVENTID_param_tlvs *) data;
-        datap = param_buf->bufp;
-        len = param_buf->num_bufp;
+        param_buf = (wmitlv_cmd_param_info *) data;
+        datap = param_buf->tlv_ptr;
+        len = param_buf->num_elements;
         if (!get_version) {
-		if (len < 2*(sizeof(uint32_t))) {
-			AR_DEBUG_PRINTF(ATH_DEBUG_ERR,
-				("len is less than expected\n"));
-			return A_ERROR;
-		}
              buffer = (u_int32_t *)datap  ;
              buffer++; /* skip offset */
              if (WLAN_DIAG_TYPE_CONFIG == DIAG_GET_TYPE(*buffer)) {
-			if (len < 3*(sizeof(uint32_t))) {
-				AR_DEBUG_PRINTF(ATH_DEBUG_ERR,
-						("len is less than expected\n"));
-				return A_ERROR;
-		}
                  buffer++; /* skip  */
                  if (DIAG_VERSION_INFO == DIAG_GET_ID(*buffer)) {
-			 if (len < 4*(sizeof(uint32_t))) {
-				AR_DEBUG_PRINTF(ATH_DEBUG_ERR,
-						("len is less than expected\n"));
-				return A_ERROR;
-			}
                     buffer++; /* skip  */
                     /* get payload */
                     get_version = *buffer;
@@ -2374,22 +2271,19 @@ diag_fw_handler(ol_scn_t scn, u_int8_t *data, u_int32_t datalen)
 static int
 process_fw_diag_event_data(uint8_t *datap, uint32_t num_data)
 {
+	uint32_t i;
 	uint32_t diag_type;
 	uint32_t nl_data_len; /* diag hdr + payload */
 	uint32_t diag_data_len; /* each fw diag payload */
 	struct wlan_diag_data *diag_data;
 
-	while (num_data > 0) {
+	for (i = 0; i < num_data; i++) {
 		diag_data = (struct wlan_diag_data *)datap;
 		diag_type = WLAN_DIAG_0_TYPE_GET(diag_data->word0);
 		diag_data_len = WLAN_DIAG_0_LEN_GET(diag_data->word0);
 		/* Length of diag struct and len of payload */
 		nl_data_len = sizeof(struct wlan_diag_data) + diag_data_len;
-		if (nl_data_len > num_data) {
-			AR_DEBUG_PRINTF(ATH_DEBUG_INFO,
-					("processed all the messages\n"));
-			return 0;
-		}
+
 		switch (diag_type) {
 		case DIAG_TYPE_FW_EVENT:
 			return send_fw_diag_nl_data(datap, nl_data_len,
@@ -2402,7 +2296,6 @@ process_fw_diag_event_data(uint8_t *datap, uint32_t num_data)
 		}
 		/* Move to the next event and send to cnss-diag */
 		datap += nl_data_len;
-		num_data -= nl_data_len;
 	}
 
 	return 0;
@@ -2470,11 +2363,6 @@ dbglog_parse_debug_logs(ol_scn_t scn, u_int8_t *data, u_int32_t datalen)
 
         datap = param_buf->bufp;
         len = param_buf->num_bufp;
-    }
-
-    if (len < sizeof(dropped)) {
-        AR_DEBUG_PRINTF(ATH_DEBUG_ERR, ("Invalid length\n"));
-        return -1;
     }
 
     dropped = *((A_UINT32 *)datap);
@@ -4362,13 +4250,13 @@ static ssize_t dbglog_block_read(struct file *file,
     if (!buf)
        return -ENOMEM;
 
-    adf_os_raw_spin_lock_bh(&fwlog->fwlog_queue.lock);
+    spin_lock_bh(&fwlog->fwlog_queue.lock);
 
     if (skb_queue_len(&fwlog->fwlog_queue) == 0) {
        /* we must init under queue lock */
        init_completion(&fwlog->fwlog_completion);
 
-       adf_os_raw_spin_unlock_bh(&fwlog->fwlog_queue.lock);
+       spin_unlock_bh(&fwlog->fwlog_queue.lock);
 
        ret = wait_for_completion_interruptible(
                     &fwlog->fwlog_completion);
@@ -4377,7 +4265,7 @@ static ssize_t dbglog_block_read(struct file *file,
                return ret;
        }
 
-       adf_os_raw_spin_lock_bh(&fwlog->fwlog_queue.lock);
+       spin_lock_bh(&fwlog->fwlog_queue.lock);
     }
 
     while ((skb = __skb_dequeue(&fwlog->fwlog_queue))) {
@@ -4393,7 +4281,7 @@ static ssize_t dbglog_block_read(struct file *file,
        kfree_skb(skb);
     }
 
-    adf_os_raw_spin_unlock_bh(&fwlog->fwlog_queue.lock);
+    spin_unlock_bh(&fwlog->fwlog_queue.lock);
 
     /* FIXME: what to do if len == 0? */
     not_copied = copy_to_user(user_buf, buf, len);
@@ -4439,43 +4327,6 @@ int dbglog_debugfs_remove(wmi_unified_t wmi_handle)
 }
 #endif /* WLAN_OPEN_SOURCE */
 
-/**
- * cnss_diag_handle_crash_inject() - API to handle crash inject command
- * @slot: pointer to struct dbglog_slot
- *
- * API to handle CNSS diag crash inject command
- *
- * Return: None
- */
-static void cnss_diag_handle_crash_inject(struct dbglog_slot *slot)
-{
-	switch (slot->diag_type) {
-	case DIAG_TYPE_CRASH_INJECT:
-		if (slot->length != 2) {
-			AR_DEBUG_PRINTF(ATH_DEBUG_ERR, ("crash_inject cmd error\n"));
-			return;
-		}
-
-		AR_DEBUG_PRINTF(ATH_DEBUG_INFO,
-				("%s : DIAG_TYPE_CRASH_INJECT: %d %d\n", __func__,
-				 slot->payload[0], slot->payload[1]));
-		if (!tgt_assert_enable) {
-			AR_DEBUG_PRINTF(ATH_DEBUG_INFO,
-					("%s: tgt Assert Disabled\n", __func__));
-			return;
-		}
-		process_wma_set_command_twoargs(0,
-				(int)GEN_PARAM_CRASH_INJECT,
-				slot->payload[0],
-				slot->payload[1], GEN_CMD);
-		break;
-	default:
-		AR_DEBUG_PRINTF(ATH_DEBUG_ERR, ("Unknown cmd[%d] error\n",
-						slot->diag_type));
-		break;
-	}
-}
-
 /**---------------------------------------------------------------------------
   \brief cnss_diag_msg_callback() - Call back invoked by netlink service
 
@@ -4489,88 +4340,46 @@ static void cnss_diag_handle_crash_inject(struct dbglog_slot *slot)
 --------------------------------------------------------------------------*/
 int cnss_diag_msg_callback(struct sk_buff *skb)
 {
-	struct nlmsghdr *nlh;
-	A_UINT8 *msg;
+    struct nlmsghdr *nlh;
+    struct dbglog_slot *slot;
+    A_UINT8 *msg;
 
-	nlh = (struct nlmsghdr *)skb->data;
-	if (!nlh) {
-		AR_DEBUG_PRINTF(ATH_DEBUG_ERR, ("%s: Netlink header null \n",
-						__func__));
-		return -1;
-	}
+    nlh = (struct nlmsghdr *)skb->data;
+    if (!nlh)
+    {
+       AR_DEBUG_PRINTF(ATH_DEBUG_ERR, ("%s: Netlink header null \n", __func__));
+       return -1;
+    }
 
-	msg = NLMSG_DATA(nlh);
-	cnss_diag_handle_crash_inject((struct dbglog_slot *)msg);
+    msg = NLMSG_DATA(nlh);
 
-	return 0;
+    slot = (struct dbglog_slot *)msg;
+    switch (slot->diag_type) {
+    case DIAG_TYPE_CRASH_INJECT:
+        if (slot->length == 2) {
+            AR_DEBUG_PRINTF(ATH_DEBUG_INFO,
+                           ("%s : DIAG_TYPE_CRASH_INJECT: %d %d\n", __func__,
+                           slot->payload[0], slot->payload[1]));
+            if (!tgt_assert_enable) {
+                AR_DEBUG_PRINTF(ATH_DEBUG_INFO,
+                               ("%s: tgt Assert Disabled\n", __func__));
+                return 0;
+            }
+            process_wma_set_command_twoargs(0,
+                                           (int)GEN_PARAM_CRASH_INJECT,
+                                           slot->payload[0],
+                                           slot->payload[1], GEN_CMD);
+        }
+        else
+            AR_DEBUG_PRINTF(ATH_DEBUG_ERR, ("crash_inject cmd error\n"));
+    break;
+    default:
+    break;
+    }
+    return 0;
+
 }
 
-#ifdef CNSS_GENL
-
-/**
- * cnss_diag_cmd_handler() - API to handle CNSS diag command
- * @data: Data received
- * @data_len: length of the data received
- * @ctx: Pointer to stored context
- * @pid: Process ID
- *
- * API to handle CNSS diag commands from user space
- *
- * Return: None
- */
-static void cnss_diag_cmd_handler(const void *data, int data_len,
-						void *ctx, int pid)
-{
-	struct dbglog_slot *slot = NULL;
-	struct nlattr *tb[QCA_WLAN_VENDOR_ATTR_MAX + 1];
-
-	/*
-	 * audit note: it is ok to pass a NULL policy here since a
-	 * length check on the data is added later already
-	 */
-	if (nla_parse(tb, CLD80211_ATTR_MAX, data, data_len, NULL)) {
-		AR_DEBUG_PRINTF(ATH_DEBUG_ERR, ("%s: nla parse fails \n",
-							__func__));
-		return;
-	}
-
-	if (!tb[CLD80211_ATTR_DATA]) {
-		AR_DEBUG_PRINTF(ATH_DEBUG_ERR, ("%s: attr VENDOR_DATA fails \n",
-								__func__));
-		return;
-	}
-
-	if (nla_len(tb[CLD80211_ATTR_DATA]) != sizeof(struct dbglog_slot)) {
-		AR_DEBUG_PRINTF(ATH_DEBUG_ERR, ("%s: attr length check fails\n",
-				__func__));
-		return;
-	}
-	slot = (struct dbglog_slot *)nla_data(tb[CLD80211_ATTR_DATA]);
-
-	if (!slot) {
-		AR_DEBUG_PRINTF(ATH_DEBUG_ERR, ("%s: data NULL \n", __func__));
-		return;
-	}
-
-	cnss_diag_handle_crash_inject(slot);
-	return;
-}
-
-/**
- * cnss_diag_activate_service() - API to register CNSS diag cmd handler
- *
- * API to register the CNSS diag command handler using new genl infra.
- * Return type is zero to match with legacy prototype
- *
- * Return: 0
- */
-int cnss_diag_activate_service(void)
-{
-	register_cld_cmd_cb(WLAN_NL_MSG_CNSS_DIAG, cnss_diag_cmd_handler, NULL);
-	return 0;
-}
-
-#else
 /**---------------------------------------------------------------------------
   \brief cnss_diag_activate_service() - Activate cnss_diag message handler
 
@@ -4582,7 +4391,7 @@ int cnss_diag_activate_service(void)
 
   \return - 0 for success, non zero for failure
 --------------------------------------------------------------------------*/
-int cnss_diag_activate_service(void)
+int cnss_diag_activate_service()
 {
     int ret = 0;
 
@@ -4596,7 +4405,6 @@ int cnss_diag_activate_service(void)
     kd_nl_init = TRUE;
     return 0;
 }
-#endif
 
 A_BOOL
 dbglog_wow_print_handler(

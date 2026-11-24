@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012-2019 The Linux Foundation. All rights reserved.
+ * Copyright (c) 2012-2016 The Linux Foundation. All rights reserved.
  *
  * Previously licensed under the ISC license by Qualcomm Atheros, Inc.
  *
@@ -39,7 +39,7 @@
 
 #include "palTypes.h"
 #include "wniApi.h"
-#include "wni_cfg.h"
+#include "wniCfgSta.h"
 #include "cfgApi.h"
 #include "sirApi.h"
 #include "schApi.h"
@@ -62,7 +62,7 @@
 #include "nan_datapath.h"
 #include "wma.h"
 #include "sapApi.h"
-#include "lim_process_fils.h"
+
 #if defined(FEATURE_WLAN_ESE) && !defined(FEATURE_WLAN_ESE_UPLOAD)
 #include "eseApi.h"
 #endif
@@ -731,11 +731,6 @@ __limHandleSmeStartBssRequest(tpAniSirGlobal pMac, tANI_U32 *pMsgBuf)
         limLog(pMac, LOG1, FL("Session RMF enabled: %d"), psessionEntry->limRmfEnabled);
 #endif
 
-        /* Update sub 20MHz channel width */
-        psessionEntry->sub20_channelwidth = pSmeStartBssReq->sub20_channelwidth;
-        psessionEntry->lim_sub20_channel_switch_bandwidth =
-            pSmeStartBssReq->sub20_channelwidth;
-
         vos_mem_copy((void*)&psessionEntry->rateSet,
             (void*)&pSmeStartBssReq->operationalRateSet,
             sizeof(tSirMacRateSet));
@@ -1070,23 +1065,23 @@ __limHandleSmeStartBssRequest(tpAniSirGlobal pMac, tANI_U32 *pMsgBuf)
 
         // Initialize 11h Enable Flag
         psessionEntry->lim11hEnable = 0;
-        if (pMlmStartReq->bssType != eSIR_IBSS_MODE) {
-            if (CHAN_HOP_ALL_BANDS_ENABLE ||
-                SIR_BAND_5_GHZ == psessionEntry->limRFBand) {
-                if (wlan_cfgGetInt(pMac, WNI_CFG_11H_ENABLED, &val) !=
-                    eSIR_SUCCESS)
-                        limLog(pMac, LOGP,
-                               FL("Fail to get WNI_CFG_11H_ENABLED "));
-                psessionEntry->lim11hEnable = val;
+        if((pMlmStartReq->bssType != eSIR_IBSS_MODE) &&
+            (SIR_BAND_5_GHZ == psessionEntry->limRFBand) )
+        {
+            if (wlan_cfgGetInt(pMac, WNI_CFG_11H_ENABLED, &val) != eSIR_SUCCESS)
+                limLog(pMac, LOGP, FL("Fail to get WNI_CFG_11H_ENABLED "));
+            psessionEntry->lim11hEnable = val;
 
-                if (psessionEntry->lim11hEnable &&
-                    (eSIR_INFRA_AP_MODE == pMlmStartReq->bssType)) {
-                        if (wlan_cfgGetInt(pMac, WNI_CFG_DFS_MASTER_ENABLED,
-                                           &val) != eSIR_SUCCESS)
-                        limLog(pMac, LOGE,
-                               FL("Fail to get WNI_CFG_DFS_MASTER_ENABLED"));
-                    psessionEntry->lim11hEnable = val;
+            if (psessionEntry->lim11hEnable &&
+                (eSIR_INFRA_AP_MODE == pMlmStartReq->bssType))
+            {
+                if (wlan_cfgGetInt(pMac, WNI_CFG_DFS_MASTER_ENABLED, &val) !=
+                                eSIR_SUCCESS)
+                {
+                    limLog(pMac, LOGE,
+                            FL("Fail to get WNI_CFG_DFS_MASTER_ENABLED"));
                 }
+                psessionEntry->lim11hEnable = val;
             }
         }
 
@@ -1208,14 +1203,9 @@ static eHalStatus limSendHalStartScanOffloadReq(tpAniSirGlobal pMac,
     tANI_U8 *vht_cap_ie;
     tANI_U16 vht_cap_len = 0;
 #endif /* WLAN_FEATURE_11AC */
-    uint8_t *vendor_tpc_ie;
     tSirRetStatus status, rc = eSIR_SUCCESS;
     tDot11fIEExtCap extracted_extcap = {0};
     bool extcap_present = true;
-    uint32_t lim_11h_enable = WNI_CFG_11H_ENABLED_STADEF;
-
-    wlan_cfgGetInt(pMac, WNI_CFG_11H_ENABLED, &lim_11h_enable);
-
 
     pMac->lim.fOffloadScanPending = 0;
     pMac->lim.fOffloadScanP2PSearch = 0;
@@ -1242,7 +1232,7 @@ static eHalStatus limSendHalStartScanOffloadReq(tpAniSirGlobal pMac,
     /* The tSirScanOffloadReq will reserve the space for first channel,
        so allocate the memory for (numChannels - 1) and uIEFieldLen */
     len = sizeof(tSirScanOffloadReq) + (pScanReq->channelList.numChannels - 1) +
-        pScanReq->uIEFieldLen + pScanReq->oui_field_len;
+        pScanReq->uIEFieldLen;
 
     if (!pMac->per_band_chainmask_supp) {
         if (IS_DOT11_MODE_HT(pScanReq->dot11mode)) {
@@ -1266,11 +1256,6 @@ static eHalStatus limSendHalStartScanOffloadReq(tpAniSirGlobal pMac,
             addn_ie_len += vht_cap_len;
         }
 #endif /* WLAN_FEATURE_11AC */
-    }
-
-    if (lim_11h_enable) {
-            addn_ie_len += DOT11F_IE_WFATPC_MAX_LEN + 2;
-            len += DOT11F_IE_WFATPC_MAX_LEN + 2;
     }
 
     pScanOffloadReq = vos_mem_malloc(len);
@@ -1350,8 +1335,7 @@ static eHalStatus limSendHalStartScanOffloadReq(tpAniSirGlobal pMac,
 
     pScanOffloadReq->uIEFieldLen = pScanReq->uIEFieldLen;
     pScanOffloadReq->uIEFieldOffset = len - addn_ie_len -
-                                      pScanOffloadReq->uIEFieldLen -
-                                      pScanReq->oui_field_len;
+                                      pScanOffloadReq->uIEFieldLen;
     vos_mem_copy(
             (tANI_U8 *) pScanOffloadReq + pScanOffloadReq->uIEFieldOffset,
             (tANI_U8 *) pScanReq + pScanReq->uIEFieldOffset,
@@ -1385,50 +1369,6 @@ static eHalStatus limSendHalStartScanOffloadReq(tpAniSirGlobal pMac,
             pScanOffloadReq->uIEFieldLen += vht_cap_len;
         }
 #endif /* WLAN_FEATURE_11AC */
-    }
-
-    if (lim_11h_enable) {
-            tDot11fIEWFATPC wfa_tpc;
-            vendor_tpc_ie = (uint8_t *) pScanOffloadReq +
-                                 pScanOffloadReq->uIEFieldOffset +
-                                 pScanOffloadReq->uIEFieldLen;
-            PopulateDot11fWFATPC(pMac, &wfa_tpc,
-                                 rrmGetMgmtTxPower(pMac, NULL), 0);
-            vendor_tpc_ie[0] = DOT11F_EID_WFATPC;
-            vendor_tpc_ie[1] = DOT11F_IE_WFATPC_MAX_LEN;
-            vos_mem_copy(&vendor_tpc_ie[2], SIR_MAC_WFA_TPC_OUI,
-                                 SIR_MAC_WFA_TPC_OUI_SIZE);
-            vos_mem_copy(&vendor_tpc_ie[SIR_MAC_WFA_TPC_OUI_SIZE + 2],
-                                 ((uint8_t *)&wfa_tpc) + 1,
-                                  DOT11F_IE_WFATPC_MAX_LEN
-                                  - SIR_MAC_WFA_TPC_OUI_SIZE);
-            pScanOffloadReq->uIEFieldLen += DOT11F_IE_WFATPC_MAX_LEN + 2;
-    }
-
-    pScanOffloadReq->enable_scan_randomization =
-                                           pScanReq->enable_scan_randomization;
-    if (pScanOffloadReq->enable_scan_randomization) {
-        vos_mem_copy(pScanOffloadReq->mac_addr, pScanReq->mac_addr,
-                     VOS_MAC_ADDR_SIZE);
-        vos_mem_copy(pScanOffloadReq->mac_addr_mask, pScanReq->mac_addr_mask,
-                     VOS_MAC_ADDR_SIZE);
-    }
-
-    pScanOffloadReq->oui_field_len = pScanReq->oui_field_len;
-    pScanOffloadReq->num_vendor_oui = pScanReq->num_vendor_oui;
-    pScanOffloadReq->ie_whitelist = pScanReq->ie_whitelist;
-    if (pScanOffloadReq->ie_whitelist)
-        vos_mem_copy(pScanOffloadReq->probe_req_ie_bitmap,
-                     pScanReq->probe_req_ie_bitmap,
-                     PROBE_REQ_BITMAP_LEN * sizeof(uint32_t));
-    pScanOffloadReq->oui_field_offset = sizeof(tSirScanOffloadReq) +
-                               (pScanOffloadReq->channelList.numChannels - 1) +
-                               pScanOffloadReq->uIEFieldLen;
-    if (pScanOffloadReq->num_vendor_oui != 0) {
-        vos_mem_copy(
-            (tANI_U8 *) pScanOffloadReq + pScanOffloadReq->oui_field_offset,
-            (uint8_t *) pScanReq + pScanReq->oui_field_offset,
-            pScanReq->oui_field_len);
     }
 
     rc = wdaPostCtrlMsg(pMac, &msg);
@@ -1906,32 +1846,6 @@ static void __limProcessClearDfsChannelList(tpAniSirGlobal pMac,
                   sizeof(tSirDFSChannelList), 0);
 }
 
-#ifdef WLAN_FEATURE_SAE
-/**
- * lim_update_sae_config()- This API update SAE session info to csr config
- * from join request.
- * @session: PE session
- * @sme_join_req: pointer to join request
- *
- * Return: None
- */
-static void lim_update_sae_config(tpPESession session,
-				tpSirSmeJoinReq sme_join_req)
-{
-	session->sae_pmk_cached = sme_join_req->sae_pmk_cached;
-
-	VOS_TRACE(VOS_MODULE_ID_PE,
-		VOS_TRACE_LEVEL_DEBUG,
-		FL("pmk_cached %d for BSSID=" MAC_ADDRESS_STR),
-		session->sae_pmk_cached,
-		MAC_ADDR_ARRAY(sme_join_req->bssDescription.bssId));
-}
-#else
-static inline void lim_update_sae_config(tpPESession session,
-				tpSirSmeJoinReq sme_join_req)
-{}
-#endif
-
 /**
  * __limProcessSmeJoinReq()
  *
@@ -2151,14 +2065,13 @@ __limProcessSmeJoinReq(tpAniSirGlobal pMac, tANI_U32 *pMsgBuf)
             psessionEntry->vdev_nss = vdev_type_nss->sta;
 
         limLog(pMac, LOG1,
-              FL("persona: %d, nss: %d cbMode: %d enableHtSmps: %d htSmps: %d supported NSS 1x1: %d force_24ghz_in_ht20 %d"),
+              FL("persona: %d, nss: %d cbMode: %d enableHtSmps: %d htSmps: %d supported NSS 1x1: %d"),
                         psessionEntry->pePersona,
                         psessionEntry->vdev_nss,
                         pSmeJoinReq->cbMode,
                         psessionEntry->enableHtSmps,
                         psessionEntry->htSmpsvalue,
-                        psessionEntry->supported_nss_1x1,
-                        pSmeJoinReq->force_24ghz_in_ht20);
+                        psessionEntry->supported_nss_1x1);
 
 #ifdef WLAN_FEATURE_11AC
         psessionEntry->vhtCapability = IS_DOT11_MODE_VHT(psessionEntry->dot11mode);
@@ -2175,14 +2088,17 @@ __limProcessSmeJoinReq(tpAniSirGlobal pMac, tANI_U32 *pMsgBuf)
             psessionEntry->txMuBformee = pSmeJoinReq->txMuBformee;
             psessionEntry->enableVhtpAid = pSmeJoinReq->enableVhtpAid;
             psessionEntry->enableVhtGid = pSmeJoinReq->enableVhtGid;
-            if (cfgSetInt(pMac, WNI_CFG_VHT_SU_BEAMFORMEE_CAP,
-                    psessionEntry->txBFIniFeatureEnabled)) {
-                    limLog(pMac, LOGE, FL("Could not set WNI_CFG_VHT_SU_BEAMFORMEE_CAP at CFG"));
+            if( psessionEntry->txBFIniFeatureEnabled )
+            {
+                if (cfgSetInt(pMac, WNI_CFG_VHT_SU_BEAMFORMEE_CAP,
+                                     psessionEntry->txBFIniFeatureEnabled)
+                                                             != eSIR_SUCCESS)
+                {
+                    limLog(pMac, LOGE, FL("could not set  "
+                                  "WNI_CFG_VHT_SU_BEAMFORMEE_CAP at CFG"));
                     retCode = eSIR_LOGP_EXCEPTION;
                     goto end;
-            }
-
-            if (psessionEntry->txBFIniFeatureEnabled) {
+                }
                 if (cfgSetInt(pMac, WNI_CFG_VHT_CSN_BEAMFORMEE_ANT_SUPPORTED,
                                                        pSmeJoinReq->txBFCsnValue)
                                                              != eSIR_SUCCESS)
@@ -2206,7 +2122,6 @@ __limProcessSmeJoinReq(tpAniSirGlobal pMac, tANI_U32 *pMsgBuf)
         psessionEntry->gLimPhyMode = pSmeJoinReq->bssDescription.nwType;
         handleHTCapabilityandHTInfo(pMac, psessionEntry);
         psessionEntry->htSupportedChannelWidthSet = (pSmeJoinReq->cbMode > 0)?1:0; // This is already merged value of peer and self - done by csr in csrGetCBModeFromIes
-        psessionEntry->force_24ghz_in_ht20 = pSmeJoinReq->force_24ghz_in_ht20;
         psessionEntry->htRecommendedTxWidthSet = psessionEntry->htSupportedChannelWidthSet;
         psessionEntry->htSecondaryChannelOffset = pSmeJoinReq->cbMode;
 
@@ -2266,8 +2181,7 @@ __limProcessSmeJoinReq(tpAniSirGlobal pMac, tANI_U32 *pMsgBuf)
         psessionEntry->isFastRoamIniFeatureEnabled = pSmeJoinReq->isFastRoamIniFeatureEnabled;
 #endif
         psessionEntry->txLdpcIniFeatureEnabled = pSmeJoinReq->txLdpcIniFeatureEnabled;
-        lim_update_fils_config(psessionEntry, pSmeJoinReq);
-        lim_update_sae_config(psessionEntry, pSmeJoinReq);
+
         if (psessionEntry->bssType == eSIR_INFRASTRUCTURE_MODE)
         {
             psessionEntry->limSystemRole = eLIM_STA_ROLE;
@@ -2373,20 +2287,6 @@ __limProcessSmeJoinReq(tpAniSirGlobal pMac, tANI_U32 *pMsgBuf)
         psessionEntry->maxTxPower = limGetMaxTxPower(regMax,
                    localPowerConstraint, pMac->roam.configParam.nTxPowerCap);
 
-        limLog(pMac, LOG1,
-                FL("regMax = %d, localPowerConstraint = %d,"
-                    "max tx pwr = %d, UAPSD flag for all AC - 0x%2x"),
-                regMax, localPowerConstraint,
-                psessionEntry->maxTxPower,
-                psessionEntry->gUapsdPerAcBitmask);
-
-        if (pSmeJoinReq->powerCap.maxTxPower > psessionEntry->maxTxPower)
-        {
-            pSmeJoinReq->powerCap.maxTxPower = psessionEntry->maxTxPower;
-            VOS_TRACE(VOS_MODULE_ID_PE, VOS_TRACE_LEVEL_INFO,
-                    "Update MaxTxPower in join Req to %d",
-                    pSmeJoinReq->powerCap.maxTxPower);
-        }
         if(!pMac->psOffloadEnabled)
         {
             if (pMac->lim.gLimCurrentBssUapsd)
@@ -2409,6 +2309,12 @@ __limProcessSmeJoinReq(tpAniSirGlobal pMac, tANI_U32 *pMsgBuf)
                 psessionEntry->gUapsdPerAcTriggerEnableMask = 0;
              }
         }
+        limLog(pMac, LOG1,
+               FL("regMax = %d, localPowerConstraint = %d,"
+                  "max tx pwr = %d, UAPSD flag for all AC - 0x%2x"),
+                        regMax, localPowerConstraint,
+                        psessionEntry->maxTxPower,
+                        psessionEntry->gUapsdPerAcBitmask);
 
         psessionEntry->limRFBand = limGetRFBand(psessionEntry->currentOperChannel);
 
@@ -2445,8 +2351,6 @@ __limProcessSmeJoinReq(tpAniSirGlobal pMac, tANI_U32 *pMsgBuf)
 
         psessionEntry->isOSENConnection =
            pSmeJoinReq->isOSENConnection;
-
-        psessionEntry->sub20_channelwidth = pSmeJoinReq->sub20_channelwidth;
 
         /* Issue LIM_MLM_JOIN_REQ to MLM */
         limPostMlmMessage(pMac, LIM_MLM_JOIN_REQ, (tANI_U32 *) pMlmJoinReq);
@@ -2858,6 +2762,13 @@ __limProcessSmeReassocReq(tpAniSirGlobal pMac, tANI_U32 *pMsgBuf)
           limLog(pMac, LOGP, FL("could not retrieve ListenInterval"));
        }
     }
+
+    /* Delete all BA sessions before Re-Assoc.
+     *  BA frames are class 3 frames and the session
+     *  is lost upon disassociation and reassociation.
+     */
+
+    limDeleteBASessions(pMac, psessionEntry, BA_BOTH_DIRECTIONS);
 
     pMlmReassocReq->listenInterval = (tANI_U16) val;
 
@@ -3435,8 +3346,7 @@ __limProcessSmeDeauthReq(tpAniSirGlobal pMac, tANI_U32 *pMsgBuf)
             return;
     } // end switch (pMac->lim.gLimSystemRole)
 
-    if (smeDeauthReq.reasonCode == eLIM_LINK_MONITORING_DEAUTH &&
-        psessionEntry->limSystemRole == eLIM_STA_ROLE)
+    if (smeDeauthReq.reasonCode == eLIM_LINK_MONITORING_DEAUTH)
     {
         /// Deauthentication is triggered by Link Monitoring
         PELOG1(limLog(pMac, LOG1, FL("**** Lost link with AP ****"));)
@@ -4280,7 +4190,7 @@ void limProcessSmeDelBssRsp(
   void
 __limProcessSmeAssocCnfNew(tpAniSirGlobal pMac, tANI_U32 msgType, tANI_U32 *pMsgBuf)
 {
-    tSirSmeAssocCnf    assocCnf = {0};
+    tSirSmeAssocCnf    assocCnf;
     tpDphHashNode      pStaDs = NULL;
     tpPESession        psessionEntry= NULL;
     tANI_U8            sessionId;
@@ -4367,40 +4277,24 @@ __limProcessSmeAssocCnfNew(tpAniSirGlobal pMac, tANI_U32 msgType, tANI_U32 *pMsg
          * Association Response frame to the requesting BTAMP-STA.
          */
         pStaDs->mlmStaContext.mlmState = eLIM_MLM_LINK_ESTABLISHED_STATE;
-        pStaDs->mlmStaContext.owe_ie = assocCnf.owe_ie;
-        pStaDs->mlmStaContext.owe_ie_len = assocCnf.owe_ie_len;
         limLog(pMac, LOG1, FL("sending Assoc Rsp frame to STA (assoc id=%d) "), pStaDs->assocId);
         limSendAssocRspMgmtFrame( pMac, eSIR_SUCCESS, pStaDs->assocId, pStaDs->staAddr,
                                   pStaDs->mlmStaContext.subType, pStaDs, psessionEntry);
-        pStaDs->mlmStaContext.owe_ie = NULL;
-        pStaDs->mlmStaContext.owe_ie_len = 0;
         goto end;
     } // (assocCnf.statusCode == eSIR_SME_SUCCESS)
     else
     {
-        uint8_t add_pre_auth_context = true;
         // SME_ASSOC_CNF status is non-success, so STA is not allowed to be associated
         /*Since the HAL sta entry is created for denied STA we need to remove this HAL entry.So to do that set updateContext to 1*/
-        tSirMacStatusCodes mac_status_code = eSIR_MAC_UNSPEC_FAILURE_STATUS;
-
         if(!pStaDs->mlmStaContext.updateContext)
            pStaDs->mlmStaContext.updateContext = 1;
-        limLog(pMac, LOG1,
-               FL("Receive Assoc Cnf with status Code : %d(assoc id=%d) Reason code: %d"),
-               assocCnf.statusCode, pStaDs->assocId, assocCnf.mac_status_code);
-        if (assocCnf.mac_status_code)
-            mac_status_code = assocCnf.mac_status_code;
-        if (assocCnf.mac_status_code == eSIR_MAC_INVALID_PMKID ||
-            assocCnf.mac_status_code ==
-            eSIR_MAC_AUTH_ALGO_NOT_SUPPORTED_STATUS)
-            add_pre_auth_context = false;
+        limLog(pMac, LOG1, FL("Receive Assoc Cnf with status Code : %d(assoc id=%d) "),
+                           assocCnf.statusCode, pStaDs->assocId);
         limRejectAssociation(pMac, pStaDs->staAddr,
                              pStaDs->mlmStaContext.subType,
-                             add_pre_auth_context,
-                             pStaDs->mlmStaContext.authType,
+                             true, pStaDs->mlmStaContext.authType,
                              pStaDs->assocId, true,
-                             mac_status_code,
-                             psessionEntry);
+                             eSIR_MAC_UNSPEC_FAILURE_STATUS, psessionEntry);
     }
 
 end:
@@ -4419,7 +4313,7 @@ end:
             psessionEntry->parsedAssocReq[pStaDs->assocId] = NULL;
         }
     }
-    vos_mem_free(assocCnf.owe_ie);
+
 } /*** end __limProcessSmeAssocCnfNew() ***/
 
 #ifdef SAP_AUTH_OFFLOAD
@@ -5372,6 +5266,49 @@ static void __limProcessSmeSetHT2040Mode(tpAniSirGlobal pMac, tANI_U32 *pMsgBuf)
 }
 #endif
 
+/** -------------------------------------------------------------
+\fn limProcessSmeDelBaPeerInd
+\brief handles indication message from HDD to send delete BA request
+\param   tpAniSirGlobal pMac
+\param   tANI_U32 pMsgBuf
+\return None
+-------------------------------------------------------------*/
+void
+limProcessSmeDelBaPeerInd(tpAniSirGlobal pMac, tANI_U32 *pMsgBuf)
+{
+    tANI_U16            assocId =0;
+    tpSmeDelBAPeerInd   pSmeDelBAPeerInd = (tpSmeDelBAPeerInd)pMsgBuf;
+    tpDphHashNode       pSta;
+    tpPESession         psessionEntry;
+    tANI_U8             sessionId;
+
+
+
+    if(NULL == pSmeDelBAPeerInd)
+        return;
+
+    if ((psessionEntry = peFindSessionByBssid(pMac,pSmeDelBAPeerInd->bssId,&sessionId))==NULL)
+    {
+        limLog(pMac, LOGE,FL("session does not exist for given bssId"));
+        return;
+    }
+    limLog(pMac, LOGW, FL("called with staId = %d, tid = %d, baDirection = %d"),
+              pSmeDelBAPeerInd->staIdx, pSmeDelBAPeerInd->baTID, pSmeDelBAPeerInd->baDirection);
+
+    pSta = dphLookupAssocId(pMac, pSmeDelBAPeerInd->staIdx, &assocId, &psessionEntry->dph.dphHashTable);
+    if( eSIR_SUCCESS != limPostMlmDelBAReq( pMac,
+          pSta,
+          pSmeDelBAPeerInd->baDirection,
+          pSmeDelBAPeerInd->baTID,
+          eSIR_MAC_UNSPEC_FAILURE_REASON,psessionEntry))
+    {
+      limLog( pMac, LOGW,
+          FL( "Failed to post LIM_MLM_DELBA_REQ to " ));
+      if (pSta)
+          limPrintMacAddr(pMac, pSta->staAddr, LOGW);
+    }
+}
+
 // --------------------------------------------------------------------
 /**
  * __limProcessReportMessage
@@ -5537,24 +5474,6 @@ __limProcessSmeAddStaSelfReq(tpAniSirGlobal pMac, tANI_U32 *pMsgBuf)
    pAddStaSelfParams->nss_5g = pSmeReq->nss_5g;
    pAddStaSelfParams->tx_aggregation_size = pSmeReq->tx_aggregation_size;
    pAddStaSelfParams->rx_aggregation_size = pSmeReq->rx_aggregation_size;
-   pAddStaSelfParams->tx_aggr_sw_retry_threshhold_be =
-                      pSmeReq->tx_aggr_sw_retry_threshhold_be;
-   pAddStaSelfParams->tx_aggr_sw_retry_threshhold_bk =
-                      pSmeReq->tx_aggr_sw_retry_threshhold_bk;
-   pAddStaSelfParams->tx_aggr_sw_retry_threshhold_vi =
-                      pSmeReq->tx_aggr_sw_retry_threshhold_vi;
-   pAddStaSelfParams->tx_aggr_sw_retry_threshhold_vo =
-                      pSmeReq->tx_aggr_sw_retry_threshhold_vo;
-   pAddStaSelfParams->tx_non_aggr_sw_retry_threshhold_be =
-                      pSmeReq->tx_non_aggr_sw_retry_threshhold_be;
-   pAddStaSelfParams->tx_non_aggr_sw_retry_threshhold_bk =
-                      pSmeReq->tx_non_aggr_sw_retry_threshhold_bk;
-   pAddStaSelfParams->tx_non_aggr_sw_retry_threshhold_vi =
-                      pSmeReq->tx_non_aggr_sw_retry_threshhold_vi;
-   pAddStaSelfParams->tx_non_aggr_sw_retry_threshhold_vo =
-                      pSmeReq->tx_non_aggr_sw_retry_threshhold_vo;
-   pAddStaSelfParams->enable_bcast_probe_rsp =
-                      pSmeReq->enable_bcast_probe_rsp;
 
    msg.type = SIR_HAL_ADD_STA_SELF_REQ;
    msg.reserved = 0;
@@ -6122,49 +6041,6 @@ static void lim_process_sme_update_access_policy_vendor_ie(
 	return;
 }
 
-#ifdef FEATURE_WLAN_SUB_20_MHZ
-/**
- * lim_process_sme_set_sub20_channelwidth() - update sub 20MHz channel width
- * @mac_ptr: Mac pointer
- * @msgbuf_ptr: Msg pointer containing the callback
- *
- * This function is used to save sub 20MHz channel width
- *
- * Return: None
- */
-static void lim_process_sme_set_sub20_channelwidth(
-	tpAniSirGlobal mac_ptr, uint32_t *msgbuf_ptr)
-{
-	struct sme_sub20_chan_width *msg;
-	tpPESession	session_entry_ptr;
-
-	if (msgbuf_ptr == NULL) {
-		limLog(mac_ptr, LOGE, FL("Buffer is Pointing to NULL"));
-		return;
-	}
-
-	msg = (struct sme_sub20_chan_width *)msgbuf_ptr;
-	session_entry_ptr =
-		 pe_find_session_by_sme_session_id(mac_ptr, msg->session_id);
-	if (session_entry_ptr == NULL) {
-		limLog(mac_ptr, LOGE, FL("Session not exist"));
-		return;
-	}
-
-	session_entry_ptr->sub20_channelwidth = msg->channelwidth;
-	limLog(mac_ptr, LOGE, "Set sub20 channel width %d\n",
-	       session_entry_ptr->sub20_channelwidth);
-	return;
-}
-#else
-static void lim_process_sme_set_sub20_channelwidth(
-	tpAniSirGlobal mac_ptr, uint32_t *msgbuf_ptr)
-{
-	limLog(mac_ptr, LOGE, FL("invalid event"));
-	return;
-}
-#endif
-
 /**
  * limProcessSmeReqMessages()
  *
@@ -6384,6 +6260,9 @@ limProcessSmeReqMessages(tpAniSirGlobal pMac, tpSirMsgQ pMsg)
             bufConsumed = FALSE;
             break;
 #endif /* FEATURE_WLAN_ESE && FEATURE_WLAN_ESE_UPLOAD */
+        case eWNI_SME_DEL_BA_PEER_IND:
+            limProcessSmeDelBaPeerInd(pMac, pMsgBuf);
+            break;
         case eWNI_SME_GET_SCANNED_CHANNEL_REQ:
             limProcessSmeGetScanChannelInfo(pMac, pMsgBuf);
             break;
@@ -6518,9 +6397,6 @@ limProcessSmeReqMessages(tpAniSirGlobal pMac, tpSirMsgQ pMsg)
         case eWNI_SME_UPDATE_ACCESS_POLICY_VENDOR_IE:
             lim_process_sme_update_access_policy_vendor_ie(pMac, pMsgBuf);
             break;
-        case eWNI_SME_SET_SUB20_CH_WIDTH:
-            lim_process_sme_set_sub20_channelwidth(pMac, pMsgBuf);
-            break;
         default:
             vos_mem_free((v_VOID_t*)pMsg->bodyptr);
             pMsg->bodyptr = NULL;
@@ -6644,17 +6520,13 @@ limProcessSmeChannelChangeRequest(tpAniSirGlobal pMac, tANI_U32 *pMsg)
 
         /* Store the New Channel Params in psessionEntry */
         if (psessionEntry->currentOperChannel !=
-            pChannelChangeReq->targetChannel ||
-            psessionEntry->sub20_channelwidth !=
-            pChannelChangeReq->sub20_channelwidth ||
-            ((VOS_MONITOR_MODE == vos_get_conparam()) &&
-            (pChannelChangeReq->vht_channel_width !=
-             psessionEntry->vht_channel_width))) {
-                limLog(pMac, LOGE,
-                       FL("switch old chn %d --> new chn %d CH width - %d"),
-                       psessionEntry->currentOperChannel,
-                       pChannelChangeReq->targetChannel,
-                       pChannelChangeReq->vht_channel_width);
+                              pChannelChangeReq->targetChannel)
+        {
+            limLog(pMac, LOGE,
+                   FL("switch old chnl %d --> new chnl %d and CH width - %d"),
+                                 psessionEntry->currentOperChannel,
+                                 pChannelChangeReq->targetChannel,
+                                 pChannelChangeReq->vht_channel_width);
 
 
 #ifdef WLAN_FEATURE_11AC
@@ -6715,19 +6587,12 @@ limProcessSmeChannelChangeRequest(tpAniSirGlobal pMac, tANI_U32 *pMsg)
                                   pChannelChangeReq->targetChannel;
             psessionEntry->limRFBand =
                                 limGetRFBand(psessionEntry->currentOperChannel);
-
-            /* Update sub 20MHz channel width */
-            psessionEntry->sub20_channelwidth =
-                 pChannelChangeReq->sub20_channelwidth;
-            psessionEntry->vht_channel_width =
-                 pChannelChangeReq->vht_channel_width;
             // Initialize 11h Enable Flag
-            if (CHAN_HOP_ALL_BANDS_ENABLE ||
-                SIR_BAND_5_GHZ == psessionEntry->limRFBand) {
-                    if (wlan_cfgGetInt(pMac, WNI_CFG_11H_ENABLED, &val) !=
-                        eSIR_SUCCESS)
-                            limLog(pMac, LOGP,
-                                   FL("Fail to get WNI_CFG_11H_ENABLED "));
+            if (SIR_BAND_5_GHZ == psessionEntry->limRFBand)
+            {
+                if (wlan_cfgGetInt(pMac, WNI_CFG_11H_ENABLED, &val) !=
+                                               eSIR_SUCCESS)
+                    limLog(pMac, LOGP, FL("Fail to get WNI_CFG_11H_ENABLED "));
             }
 
             psessionEntry->lim11hEnable = val;
@@ -6888,7 +6753,7 @@ limUpdateIBssPropAddIEs(tpAniSirGlobal pMac, tANI_U8 **pDstData_buff,
 
     if ((0 == oui_length) || (NULL == ibss_ie)) {
         VOS_TRACE(VOS_MODULE_ID_PE, VOS_TRACE_LEVEL_ERROR,
-                  FL("Invalid set IBSS vendor IE comamnd length %d ibss_ie %pK"),
+                  FL("Invalid set IBSS vendor IE comamnd length %d ibss_ie %p"),
                   oui_length, ibss_ie);
         return FALSE;
     }
@@ -6906,17 +6771,8 @@ limUpdateIBssPropAddIEs(tpAniSirGlobal pMac, tANI_U8 **pDstData_buff,
         vos_mem_copy(vendor_ie, pModifyIE->pIEBuffer,
                      pModifyIE->ieBufferlength);
     } else {
-	uint8_t *new_ptr;
-	uint16_t new_length;
-
-	if (USHRT_MAX - pModifyIE->ieBufferlength < *pDstDataLen) {
-			limLog(pMac,LOGE,FL("U16 overflow due to %d + %d"),
-				pModifyIE->ieBufferlength, *pDstDataLen);
-			return false;
-		}
-
-        new_length = pModifyIE->ieBufferlength + *pDstDataLen;
-        new_ptr = vos_mem_malloc(new_length);
+        uint16_t new_length = pModifyIE->ieBufferlength + *pDstDataLen;
+        uint8_t *new_ptr = vos_mem_malloc(new_length);
 
         if (NULL == new_ptr) {
             limLog(pMac, LOGE, FL("Memory allocation failed."));
@@ -7013,7 +6869,7 @@ limProcessModifyAddIEs(tpAniSirGlobal pMac, tANI_U32 *pMsg)
         }
         else
         {
-            limLog(pMac, LOGE, FL("Invalid request pIEBuffer %pK ieBufferlength"
+            limLog(pMac, LOGE, FL("Invalid request pIEBuffer %p ieBufferlength"
                             " %d ieIDLen %d ieID %d. update Type %d"),
                             pModifyAddIEs->modifyIE.pIEBuffer,
                             pModifyAddIEs->modifyIE.ieBufferlength,
@@ -7290,21 +7146,6 @@ limProcessUpdateAddIEs(tpAniSirGlobal pMac, tANI_U32 *pMsg)
                 tANI_U16 new_length = pUpdateAddIEs->updateIE.ieBufferlength +
                                 psessionEntry->addIeParams.probeRespDataLen;
                 tANI_U8 *new_ptr = vos_mem_malloc(new_length);
-                /* Multiple back to back append commands
-                 * can lead to a huge length.So, check
-                 * for the validity of the length.
-                 */
-                if (psessionEntry->addIeParams.probeRespDataLen >
-                     (USHRT_MAX - pUpdateAddIEs->updateIE.ieBufferlength))
-                {
-                    limLog(pMac, LOGE,
-                           FL("IE Length overflow, curr:%d, new:%d."),
-                           psessionEntry->addIeParams.probeRespDataLen,
-                           pUpdateAddIEs->updateIE.ieBufferlength);
-                    vos_mem_free(pUpdateAddIEs->updateIE.pAdditionIEBuffer);
-                    pUpdateAddIEs->updateIE.pAdditionIEBuffer = NULL;
-                    return;
-                }
                 if (NULL == new_ptr)
                 {
                     limLog(pMac, LOGE, FL("Memory allocation failed."));
@@ -7393,7 +7234,6 @@ static void send_extended_chan_switch_action_frame(tpAniSirGlobal mac_ctx,
 	uint16_t op_class;
 	uint8_t switch_mode = 0, i;
 	tpDphHashNode psta;
-	uint8_t switch_count;
 
 
 	op_class = regdm_get_opclass_from_channel(
@@ -7403,13 +7243,10 @@ static void send_extended_chan_switch_action_frame(tpAniSirGlobal mac_ctx,
 
 	if (LIM_IS_AP_ROLE(session_entry) &&
 		(mac_ctx->sap.SapDfsInfo.disable_dfs_ch_switch == VOS_FALSE))
-	        switch_mode = session_entry->gLimChannelSwitch.switchMode;
-
-	switch_count = session_entry->gLimChannelSwitch.switchCount;
+		switch_mode = 1;
 
 	if (LIM_IS_AP_ROLE(session_entry)) {
-		/* first node in hash table not used */
-		for (i = 0; i < (mac_ctx->lim.maxStation + 1); i++) {
+		for (i = 0; i < mac_ctx->lim.maxStation; i++) {
 			psta =
 			  session_entry->dph.dphHashTable.pDphNodeArray + i;
 			if (psta && psta->added) {
@@ -7417,74 +7254,16 @@ static void send_extended_chan_switch_action_frame(tpAniSirGlobal mac_ctx,
 					mac_ctx,
 					psta->staAddr,
 					switch_mode, op_class, new_channel,
-					switch_count, session_entry);
+					LIM_MAX_CSA_IE_UPDATES, session_entry);
 			}
 		}
 	} else if (LIM_IS_STA_ROLE(session_entry)) {
 		lim_send_extended_chan_switch_action_frame(mac_ctx,
 					session_entry->bssId,
 					switch_mode, op_class, new_channel,
-					switch_count, session_entry);
+					LIM_MAX_CSA_IE_UPDATES, session_entry);
 	}
 
-}
-
-/**
- * lim_send_chan_switch_action_frame()- Send an action frame
- * containing CSA IE or ECSA IE depending on the connected
- * sta capability.
- *
- * @mac_ctx: pointer to global mac structure
- * @new_channel: new channel to switch to.
- * @ch_bandwidth: BW of channel to calculate op_class
- * @session_entry: pe session
- *
- * Return: void
- */
-void lim_send_chan_switch_action_frame(tpAniSirGlobal mac_ctx,
-				       uint16_t new_channel,
-				       uint8_t ch_bandwidth,
-				       tpPESession session_entry)
-{
-	uint16_t op_class;
-	uint8_t switch_mode = 0, i;
-	uint8_t switch_count;
-	tpDphHashNode psta;
-	tpDphHashNode dph_node_array_ptr;
-
-	dph_node_array_ptr = session_entry->dph.dphHashTable.pDphNodeArray;
-
-	op_class = regdm_get_opclass_from_channel(
-			mac_ctx->scan.countryCodeCurrent,
-			new_channel, ch_bandwidth);
-
-	if (LIM_IS_AP_ROLE(session_entry) &&
-	    mac_ctx->sap.SapDfsInfo.disable_dfs_ch_switch == VOS_FALSE)
-		switch_mode = session_entry->gLimChannelSwitch.switchMode;
-
-	switch_count = session_entry->gLimChannelSwitch.switchCount;
-
-	if (LIM_IS_AP_ROLE(session_entry)) {
-		for (i = 0; i < mac_ctx->lim.maxStation; i++) {
-			psta = dph_node_array_ptr + i;
-			if (!(psta && psta->added))
-				continue;
-			if (session_entry->lim_non_ecsa_cap_num == 0)
-			    lim_send_extended_chan_switch_action_frame
-				(mac_ctx, psta->staAddr, switch_mode,
-				 op_class, new_channel, switch_count,
-				 session_entry);
-			else
-			    limSendChannelSwitchMgmtFrame
-				(mac_ctx, psta->staAddr, switch_mode,
-				 new_channel, switch_count,
-				 session_entry);
-		}
-	} else if (LIM_IS_STA_ROLE(session_entry)) {
-		lim_send_extended_chan_switch_action_frame
-			(mac_ctx, session_entry->bssId, switch_mode, op_class,
-			 new_channel, switch_count, session_entry);
-	}
 }
 
 /**
@@ -7512,7 +7291,6 @@ limProcessSmeDfsCsaIeRequest(tpAniSirGlobal pMac, tANI_U32 *pMsg)
     tpPESession           psessionEntry = NULL;
     tANI_U32 chanWidth = 0;
     tANI_U8               sessionId;
-    uint8_t target_channel;
 
     if ( pMsg == NULL )
     {
@@ -7537,31 +7315,19 @@ limProcessSmeDfsCsaIeRequest(tpAniSirGlobal pMac, tANI_U32 *pMsg)
         return;
     }
 
-    target_channel = pDfsCsaIeRequest->targetChannel;
-
     if ( psessionEntry )
     {
         /* target channel */
-        psessionEntry->gLimChannelSwitch.primaryChannel = target_channel;
+        psessionEntry->gLimChannelSwitch.primaryChannel =
+                                    pDfsCsaIeRequest->targetChannel;
 
         /* Channel switch announcement needs to be included in beacon */
         psessionEntry->dfsIncludeChanSwIe = VOS_TRUE;
-
-        psessionEntry->gLimChannelSwitch.switchCount =
-            pDfsCsaIeRequest->ch_switch_beacon_cnt;
-
-
-        if (pDfsCsaIeRequest->dfs_ch_switch_disable == VOS_FALSE)
-                psessionEntry->gLimChannelSwitch.switchMode =
-                    pDfsCsaIeRequest->ch_switch_mode;
-
-
+        psessionEntry->gLimChannelSwitch.switchCount = LIM_MAX_CSA_IE_UPDATES;
+        if (pMac->sap.SapDfsInfo.disable_dfs_ch_switch == VOS_FALSE)
+            psessionEntry->gLimChannelSwitch.switchMode = 1;
         psessionEntry->gLimChannelSwitch.secondarySubBand =
                                          pDfsCsaIeRequest->ch_bandwidth;
-
-        /* Sub 20MHz channel width changing request */
-        psessionEntry->lim_sub20_channel_switch_bandwidth =
-                 pDfsCsaIeRequest->sub20_channelwidth;
 
         /* Validate if SAP is operating HT or VHT
          * mode and set the Channel Switch Wrapper
@@ -7628,10 +7394,10 @@ limProcessSmeDfsCsaIeRequest(tpAniSirGlobal pMac, tANI_U32 *pMsg)
              * Fetch the center channel based on the channel width
              */
             psessionEntry->gLimWiderBWChannelSwitch.newCenterChanFreq0 =
-                    limGetCenterChannel(
-                        pMac, target_channel,
-                        psessionEntry->htSecondaryChannelOffset,
-                        psessionEntry->gLimWiderBWChannelSwitch.newChanWidth);
+                           limGetCenterChannel(pMac,
+                             pDfsCsaIeRequest->targetChannel,
+                             psessionEntry->htSecondaryChannelOffset,
+                             psessionEntry->gLimWiderBWChannelSwitch.newChanWidth);
             /*
              * This is not applicable for 20/40/80 Mhz.
              * Only used when we support 80+80 Mhz
@@ -7658,22 +7424,12 @@ limProcessSmeDfsCsaIeRequest(tpAniSirGlobal pMac, tANI_U32 *pMsg)
         limLog(pMac, LOG1,
                    FL(" Updated CSA IE, IE COUNT = %d"),
                        psessionEntry->gLimChannelSwitch.switchCount );
-        /**
-         * Send Action frame after updating the beacon
-         * Action frame is not required if sub20 enabled
-         */
-        if (pDfsCsaIeRequest->sub20_switch_mode == 0) {
-            if (CHAN_HOP_ALL_BANDS_ENABLE)
-                lim_send_chan_switch_action_frame
-                    (pMac, psessionEntry->gLimChannelSwitch.primaryChannel,
-                     psessionEntry->gLimChannelSwitch.secondarySubBand,
-                     psessionEntry);
-            else
-                send_extended_chan_switch_action_frame
-                    (pMac, psessionEntry->gLimChannelSwitch.primaryChannel,
-                     psessionEntry->gLimChannelSwitch.secondarySubBand,
-                     psessionEntry);
-        }
+        /* Send ECSA Action frame after updating the beacon */
+        send_extended_chan_switch_action_frame(pMac,
+          psessionEntry->gLimChannelSwitch.primaryChannel,
+            psessionEntry->gLimChannelSwitch.secondarySubBand,
+                                                  psessionEntry);
+        psessionEntry->gLimChannelSwitch.switchCount--;
     }
     return;
 }

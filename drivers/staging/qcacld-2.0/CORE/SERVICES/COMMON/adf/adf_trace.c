@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2016-2018 The Linux Foundation. All rights reserved.
+ * Copyright (c) 2016 The Linux Foundation. All rights reserved.
  *
  * Previously licensed under the ISC license by Qualcomm Atheros, Inc.
  *
@@ -43,10 +43,9 @@
 #include "sirDebug.h"
 #include "debug_linux.h"
 #include "adf_os_io.h"
-#include "vos_timer.h"
 
 /* Static and Global variables */
-static adf_os_spinlock_t l_dp_trace_lock;
+static spinlock_t l_dp_trace_lock;
 
 static struct adf_dp_trace_record_s
 			g_adf_dp_trace_tbl[MAX_ADF_DP_TRACE_RECORDS];
@@ -72,35 +71,27 @@ void adf_dp_trace_init(void)
 {
 	uint8_t i;
 
-	adf_os_spinlock_init(&l_dp_trace_lock);
+	spin_lock_init(&l_dp_trace_lock);
 	g_adf_dp_trace_data.head = INVALID_ADF_DP_TRACE_ADDR;
 	g_adf_dp_trace_data.tail = INVALID_ADF_DP_TRACE_ADDR;
 	g_adf_dp_trace_data.num = 0;
-	g_adf_dp_trace_data.proto_bitmap = NBUF_PKT_TRAC_TYPE_EAPOL |
-					   NBUF_PKT_TRAC_TYPE_DHCP |
-					   NBUF_PKT_TRAC_TYPE_MGMT_ACTION |
-					   NBUF_PKT_TRAC_TYPE_ARP;
+	g_adf_dp_trace_data.proto_bitmap = NBUF_PKT_TRAC_TYPE_DHCP |
+			NBUF_PKT_TRAC_TYPE_EAPOL;
 	g_adf_dp_trace_data.no_of_record = 0;
-	g_adf_dp_trace_data.verbosity    = ADF_DP_TRACE_VERBOSITY_HIGH;
+	g_adf_dp_trace_data.verbosity    = ADF_DP_TRACE_VERBOSITY_LOW;
 	g_adf_dp_trace_data.enable = true;
-	g_adf_dp_trace_data.tx_count = 0;
-	g_adf_dp_trace_data.rx_count = 0;
-	g_adf_dp_trace_data.live_mode = 0;
 
 	for (i = 0; i < ADF_DP_TRACE_MAX; i++)
 		adf_dp_trace_cb_table[i] = adf_dp_display_record;
 
 	adf_dp_trace_cb_table[ADF_DP_TRACE_TXRX_PACKET_PTR_RECORD] =
+	adf_dp_trace_cb_table[ADF_DP_TRACE_TXRX_FAST_PACKET_PTR_RECORD] =
 	adf_dp_trace_cb_table[ADF_DP_TRACE_FREE_PACKET_PTR_RECORD] =
 				adf_dp_display_ptr_record;
 	adf_dp_trace_cb_table[ADF_DP_TRACE_EAPOL_PACKET_RECORD] =
 	adf_dp_trace_cb_table[ADF_DP_TRACE_DHCP_PACKET_RECORD] =
 	adf_dp_trace_cb_table[ADF_DP_TRACE_ARP_PACKET_RECORD] =
 				adf_dp_display_proto_pkt;
-	adf_dp_trace_cb_table[ADF_DP_TRACE_MGMT_PACKET_RECORD] =
-				adf_dp_display_mgmt_pkt;
-	adf_dp_trace_cb_table[ADF_DP_TRACE_EVENT_RECORD] =
-				adf_dp_display_event_record;
 }
 
 /**
@@ -114,11 +105,11 @@ void adf_dp_trace_init(void)
 void adf_dp_trace_set_value(uint8_t proto_bitmap, uint8_t no_of_record,
 			 uint8_t verbosity)
 {
-	adf_os_spin_lock_bh(&l_dp_trace_lock);
+	spin_lock_bh(&l_dp_trace_lock);
 	g_adf_dp_trace_data.proto_bitmap = proto_bitmap;
 	g_adf_dp_trace_data.no_of_record = no_of_record;
 	g_adf_dp_trace_data.verbosity    = verbosity;
-	adf_os_spin_unlock_bh(&l_dp_trace_lock);
+	spin_unlock_bh(&l_dp_trace_lock);
 }
 
 /**
@@ -173,7 +164,7 @@ void adf_dp_trace_set_track(adf_nbuf_t nbuf,  enum adf_proto_dir dir)
 {
 	uint32_t count = 0;
 
-	adf_os_spin_lock_bh(&l_dp_trace_lock);
+	spin_lock_bh(&l_dp_trace_lock);
 	if (ADF_TX == dir)
 		count = ++g_adf_dp_trace_data.tx_count;
 	else if (ADF_RX == dir)
@@ -186,11 +177,8 @@ void adf_dp_trace_set_track(adf_nbuf_t nbuf,  enum adf_proto_dir dir)
 		else if (ADF_RX == dir)
 			ADF_NBUF_CB_RX_DP_TRACE(nbuf) = 1;
 	}
-	adf_os_spin_unlock_bh(&l_dp_trace_lock);
+	spin_unlock_bh(&l_dp_trace_lock);
 }
-
-#define DPTRACE_PRINT(args...) \
-	VOS_TRACE(VOS_MODULE_ID_ADF, VOS_TRACE_LEVEL_INFO, ## args)
 
 /**
  * dump_hex_trace() - Display the data in buffer
@@ -202,20 +190,13 @@ void adf_dp_trace_set_track(adf_nbuf_t nbuf,  enum adf_proto_dir dir)
  */
 static void dump_hex_trace(char *str, uint8_t *buf, uint8_t buf_len)
 {
-	unsigned char linebuf[BUFFER_SIZE];
-	const u8 *ptr = buf;
-	int i, linelen, remaining = buf_len;
+	uint8_t i;
 
 	/* Dump the bytes in the last line */
-	for (i = 0; i < buf_len; i += ROW_SIZE) {
-		linelen = min(remaining, ROW_SIZE);
-		remaining -= ROW_SIZE;
-
-		hex_dump_to_buffer(ptr + i, linelen, ROW_SIZE, 1,
-				linebuf, sizeof(linebuf), false);
-
-		DPTRACE_PRINT("DPT: %s: %s", str, linebuf);
-	}
+	adf_os_print("%s: ", str);
+	for (i = 0; i < buf_len; i++)
+		adf_os_print("%02x ", buf[i]);
+	adf_os_print("\n");
 }
 
 /**
@@ -235,16 +216,14 @@ const char *adf_dp_code_to_string(enum ADF_DP_TRACE_ID code)
 		return "DHCP:";
 	case ADF_DP_TRACE_ARP_PACKET_RECORD:
 		return "ARP:";
-	case ADF_DP_TRACE_MGMT_PACKET_RECORD:
-		return "MGMT:";
-	case ADF_DP_TRACE_EVENT_RECORD:
-		return "EVENT:";
 	case ADF_DP_TRACE_HDD_TX_PACKET_PTR_RECORD:
 		return "HDD: TX: PTR:";
 	case ADF_DP_TRACE_HDD_TX_PACKET_RECORD:
 		return "HDD: TX: DATA:";
 	case ADF_DP_TRACE_CE_PACKET_PTR_RECORD:
 		return "CE: TX: PTR:";
+	case ADF_DP_TRACE_CE_FAST_PACKET_PTR_RECORD:
+		return "CE: TX: FAST: PTR:";
 	case ADF_DP_TRACE_FREE_PACKET_PTR_RECORD:
 		return "FREE: TX: PTR:";
 	case ADF_DP_TRACE_RX_HTT_PACKET_PTR_RECORD:
@@ -253,12 +232,12 @@ const char *adf_dp_code_to_string(enum ADF_DP_TRACE_ID code)
 		return "HTT: RX: OF: PTR:";
 	case ADF_DP_TRACE_RX_HDD_PACKET_PTR_RECORD:
 		return "HDD: RX: PTR:";
-	case ADF_DP_TRACE_HDD_RX_PACKET_RECORD:
-		return "HDD: RX: DATA:";
 	case ADF_DP_TRACE_TXRX_QUEUE_PACKET_PTR_RECORD:
 		return "TXRX: TX: Q: PTR:";
 	case ADF_DP_TRACE_TXRX_PACKET_PTR_RECORD:
 		return "TXRX: TX: PTR:";
+	case ADF_DP_TRACE_TXRX_FAST_PACKET_PTR_RECORD:
+		return "TXRX: TX: FAST: PTR:";
 	case ADF_DP_TRACE_HTT_PACKET_PTR_RECORD:
 		return "HTT: TX: PTR:";
 	case ADF_DP_TRACE_HTC_PACKET_PTR_RECORD:
@@ -309,10 +288,6 @@ const char *adf_dp_type_to_str(enum adf_proto_type type)
 		return "EAPOL";
 	case ADF_PROTO_TYPE_ARP:
 		return "ARP";
-	case ADF_PROTO_TYPE_MGMT:
-		return "MGMT";
-	case ADF_PROTO_TYPE_EVENT:
-		return "EVENT";
 	default:
 		return "invalid";
 	}
@@ -355,20 +330,6 @@ const char *adf_dp_subtype_to_str(enum adf_proto_subtype subtype)
 		return "REQUEST";
 	case ADF_PROTO_ARP_RES:
 		return "RESPONSE";
-	case ADF_PROTO_MGMT_ASSOC:
-		return "ASSOC";
-	case ADF_PROTO_MGMT_DISASSOC:
-		return "DISASSOC";
-	case ADF_PROTO_MGMT_AUTH:
-		return "AUTH";
-	case ADF_PROTO_MGMT_DEAUTH:
-		return "DEAUTH";
-	case ADF_ROAM_SYNCH:
-		return "ROAM SYNCH";
-	case ADF_ROAM_COMPLETE:
-		return "ROAM COMPLETE";
-	case ADF_ROAM_EVENTID:
-		return "ROAM EVENTID";
 	default:
 		return "invalid";
 	}
@@ -415,7 +376,7 @@ void adf_dp_add_record(enum ADF_DP_TRACE_ID code,
 	struct adf_dp_trace_record_s *rec = NULL;
 	int index;
 
-	adf_os_spin_lock_bh(&l_dp_trace_lock);
+	spin_lock_bh(&l_dp_trace_lock);
 
 	g_adf_dp_trace_data.num++;
 
@@ -453,10 +414,9 @@ void adf_dp_add_record(enum ADF_DP_TRACE_ID code,
 		adf_os_mem_copy(rec->data, data, size);
 
 	}
-	vos_get_time_of_the_day_in_hr_min_sec_usec(rec->time,
-					sizeof(rec->time));
+	rec->time = adf_os_gettimestamp();
 	rec->pid = (in_interrupt() ? 0 : current->pid);
-	adf_os_spin_unlock_bh(&l_dp_trace_lock);
+	spin_unlock_bh(&l_dp_trace_lock);
 
 	if ((g_adf_dp_trace_data.live_mode || print == true) &&
 	    (rec->code < ADF_DP_TRACE_MAX))
@@ -490,8 +450,6 @@ bool adf_log_eapol_pkt(uint8_t session_id, struct sk_buff *skb,
 			ADF_NBUF_CB_TX_DP_TRACE(skb) = 1;
 		else if (ADF_RX == dir)
 			ADF_NBUF_CB_RX_DP_TRACE(skb) = 1;
-
-		ADF_NBUF_CB_DP_TRACE_PRINT(skb) = true;
 		return true;
 	}
 	return false;
@@ -525,7 +483,6 @@ bool adf_log_dhcp_pkt(uint8_t session_id, struct sk_buff *skb,
 		else if (ADF_RX == dir)
 			ADF_NBUF_CB_RX_DP_TRACE(skb) = 1;
 
-		ADF_NBUF_CB_DP_TRACE_PRINT(skb) = true;
 		return true;
 	}
 	return false;
@@ -560,7 +517,6 @@ bool adf_log_arp_pkt(uint8_t session_id, struct sk_buff *skb,
 		else if (ADF_RX == dir)
 			ADF_NBUF_CB_RX_DP_TRACE(skb) = 1;
 
-		ADF_NBUF_CB_DP_TRACE_PRINT(skb) = true;
 		return true;
 	}
 	return false;
@@ -604,10 +560,10 @@ void adf_dp_display_proto_pkt(struct adf_dp_trace_record_s *record,
 	struct adf_dp_trace_proto_buf *buf =
 		(struct adf_dp_trace_proto_buf *)record->data;
 
-	DPTRACE_PRINT("DPT: %04d: %s: %s vdev_id %d\n", index,
+	adf_os_print("DPT: %04d: %012llu: %s vdev_id %d\n", index,
 		record->time, adf_dp_code_to_string(record->code),
 		buf->vdev_id);
-	DPTRACE_PRINT("DPT: SA: " MAC_ADDRESS_STR " %s DA: " MAC_ADDRESS_STR
+	adf_os_print("DPT: SA: " MAC_ADDRESS_STR " %s DA: " MAC_ADDRESS_STR
 						" Type %s Subtype %s\n",
 		MAC_ADDR_ARRAY(buf->sa.bytes), adf_dp_dir_to_str(buf->dir),
 		MAC_ADDR_ARRAY(buf->da.bytes), adf_dp_type_to_str(buf->type),
@@ -648,68 +604,6 @@ void adf_dp_trace_proto_pkt(enum ADF_DP_TRACE_ID code, uint8_t vdev_id,
 	adf_dp_add_record(code, (uint8_t *)&buf, buf_size, true);
 }
 
-void adf_dp_display_mgmt_pkt(struct adf_dp_trace_record_s *record,
-			      uint16_t index)
-{
-	struct adf_dp_trace_mgmt_buf *buf =
-		(struct adf_dp_trace_mgmt_buf *)record->data;
-
-	DPTRACE_PRINT("DPT: %04d: %s: %s vdev_id %d", index,
-		record->time, adf_dp_code_to_string(record->code),
-		buf->vdev_id);
-	DPTRACE_PRINT("DPT: Type %s Subtype %s", adf_dp_type_to_str(buf->type),
-		adf_dp_subtype_to_str(buf->subtype));
-}
-
-void adf_dp_trace_mgmt_pkt(enum ADF_DP_TRACE_ID code, uint8_t vdev_id,
-		enum adf_proto_type type, enum adf_proto_subtype subtype)
-{
-	struct adf_dp_trace_mgmt_buf buf;
-	int buf_size = sizeof(struct adf_dp_trace_mgmt_buf);
-
-	if (adf_dp_enable_check(NULL, code, ADF_NA) == false)
-		return;
-
-	if (buf_size > ADF_DP_TRACE_RECORD_SIZE)
-		ADF_BUG(0);
-
-	buf.type = type;
-	buf.subtype = subtype;
-	buf.vdev_id = vdev_id;
-	adf_dp_add_record(code, (uint8_t *)&buf, buf_size, true);
-}
-
-void adf_dp_display_event_record(struct adf_dp_trace_record_s *record,
-			      uint16_t index)
-{
-	struct adf_dp_trace_event_buf *buf =
-		(struct adf_dp_trace_event_buf *)record->data;
-
-	DPTRACE_PRINT("DPT: %04d: %s: %s vdev_id %d", index,
-		record->time, adf_dp_code_to_string(record->code),
-		buf->vdev_id);
-	DPTRACE_PRINT("DPT: Type %s Subtype %s", adf_dp_type_to_str(buf->type),
-		adf_dp_subtype_to_str(buf->subtype));
-}
-
-void adf_dp_trace_record_event(enum ADF_DP_TRACE_ID code, uint8_t vdev_id,
-		enum adf_proto_type type, enum adf_proto_subtype subtype)
-{
-	struct adf_dp_trace_event_buf buf;
-	int buf_size = sizeof(struct adf_dp_trace_event_buf);
-
-	if (adf_dp_enable_check(NULL, code, ADF_NA) == false)
-		return;
-
-	if (buf_size > ADF_DP_TRACE_RECORD_SIZE)
-		ADF_BUG(0);
-
-	buf.type = type;
-	buf.subtype = subtype;
-	buf.vdev_id = vdev_id;
-	adf_dp_add_record(code, (uint8_t *)&buf, buf_size, true);
-}
-
 /**
  * adf_dp_display_ptr_record() - display record
  * @record: dptrace record
@@ -724,11 +618,11 @@ void adf_dp_display_ptr_record(struct adf_dp_trace_record_s *record,
 		(struct adf_dp_trace_ptr_buf *)record->data;
 
 	if (record->code == ADF_DP_TRACE_FREE_PACKET_PTR_RECORD)
-		DPTRACE_PRINT("DPT: %04d: %s: %s msdu_id: %d, status: %d\n", index,
+		adf_os_print("%04d: %012llu: %s msdu_id: %d, status: %d\n", index,
 			record->time, adf_dp_code_to_string(record->code),
 			buf->msdu_id, buf->status);
 	else
-		DPTRACE_PRINT("DPT: %04d: %s: %s msdu_id: %d, vdev_id: %d\n", index,
+		adf_os_print("%04d: %012llu: %s msdu_id: %d, vdev_id: %d\n", index,
 			record->time, adf_dp_code_to_string(record->code),
 			buf->msdu_id, buf->status);
 
@@ -760,8 +654,7 @@ void adf_dp_trace_ptr(adf_nbuf_t nbuf, enum ADF_DP_TRACE_ID code,
 	adf_os_mem_copy(&buf.cookie, data, size);
 	buf.msdu_id = msdu_id;
 	buf.status = status;
-	adf_dp_add_record(code, (uint8_t *)&buf, buf_size,
-				ADF_NBUF_CB_DP_TRACE_PRINT(nbuf));
+	adf_dp_add_record(code, (uint8_t *)&buf, buf_size, false);
 }
 
 /**
@@ -774,25 +667,22 @@ void adf_dp_trace_ptr(adf_nbuf_t nbuf, enum ADF_DP_TRACE_ID code,
 void adf_dp_display_record(struct adf_dp_trace_record_s *pRecord,
 				uint16_t recIndex)
 {
-	uint8_t rsize = pRecord->size;
-	if (rsize > ADF_DP_TRACE_RECORD_SIZE)
-		rsize = ADF_DP_TRACE_RECORD_SIZE;
-
-	DPTRACE_PRINT("DPT: %04d: %s: %s\n", recIndex,
+	adf_os_print("DPT: %04d: %012llu: %s\n", recIndex,
 		pRecord->time, adf_dp_code_to_string(pRecord->code));
 	switch (pRecord->code) {
 	case  ADF_DP_TRACE_HDD_TX_TIMEOUT:
-		DPTRACE_PRINT("DPT: HDD TX Timeout\n");
+		VOS_TRACE(VOS_MODULE_ID_ADF, VOS_TRACE_LEVEL_ERROR,
+						"HDD TX Timeout\n");
 		break;
 	case  ADF_DP_TRACE_HDD_SOFTAP_TX_TIMEOUT:
-		DPTRACE_PRINT("DPT: HDD SoftAP TX Timeout\n");
+		VOS_TRACE(VOS_MODULE_ID_ADF, VOS_TRACE_LEVEL_ERROR,
+						"HDD SoftAP TX Timeout\n");
 		break;
 	case ADF_DP_TRACE_HDD_TX_PACKET_RECORD:
-	case ADF_DP_TRACE_HDD_RX_PACKET_RECORD:
-		dump_hex_trace("DATA", pRecord->data, rsize);
+		dump_hex_trace("DATA", pRecord->data, pRecord->size);
 		break;
 	default:
-		dump_hex_trace("cookie", pRecord->data, rsize);
+		dump_hex_trace("cookie", pRecord->data, pRecord->size);
 	}
 }
 
@@ -812,8 +702,7 @@ void adf_dp_trace(adf_nbuf_t nbuf, enum ADF_DP_TRACE_ID code,
 	if (adf_dp_enable_check(nbuf, code, dir) == false)
 		return;
 
-	adf_dp_add_record(code, data, size,
-			nbuf ? ADF_NBUF_CB_DP_TRACE_PRINT(nbuf) : false);
+	adf_dp_add_record(code, data, size, false);
 }
 
 /**
@@ -831,16 +720,10 @@ void adf_dp_trace_clear_buffer(void)
 	g_adf_dp_trace_data.head = INVALID_ADF_DP_TRACE_ADDR;
 	g_adf_dp_trace_data.tail = INVALID_ADF_DP_TRACE_ADDR;
 	g_adf_dp_trace_data.num = 0;
-	g_adf_dp_trace_data.proto_bitmap = NBUF_PKT_TRAC_TYPE_EAPOL |
-					   NBUF_PKT_TRAC_TYPE_DHCP |
-					   NBUF_PKT_TRAC_TYPE_MGMT_ACTION |
-					   NBUF_PKT_TRAC_TYPE_ARP;
+	g_adf_dp_trace_data.proto_bitmap = 0;
 	g_adf_dp_trace_data.no_of_record = 0;
-	g_adf_dp_trace_data.verbosity	 = ADF_DP_TRACE_VERBOSITY_HIGH;
+	g_adf_dp_trace_data.verbosity	 = ADF_DP_TRACE_VERBOSITY_DEFAULT;
 	g_adf_dp_trace_data.enable = true;
-	g_adf_dp_trace_data.tx_count = 0;
-	g_adf_dp_trace_data.rx_count = 0;
-	g_adf_dp_trace_data.live_mode = 0;
 
 	memset(g_adf_dp_trace_tbl, 0,
 		MAX_ADF_DP_TRACE_RECORDS * sizeof(struct adf_dp_trace_record_s));
@@ -874,7 +757,7 @@ void adf_dp_trace_dump_all(uint32_t count)
 	/* aquire the lock so that only one thread at a time can read
 	 * the ring buffer
 	 */
-	adf_os_spin_lock_bh(&l_dp_trace_lock);
+	spin_lock_bh(&l_dp_trace_lock);
 
 	if (g_adf_dp_trace_data.head != INVALID_ADF_DP_TRACE_ADDR) {
 		i = g_adf_dp_trace_data.head;
@@ -891,7 +774,7 @@ void adf_dp_trace_dump_all(uint32_t count)
 		}
 
 		pRecord = g_adf_dp_trace_tbl[i];
-		adf_os_spin_unlock_bh(&l_dp_trace_lock);
+		spin_unlock_bh(&l_dp_trace_lock);
 		for (;; ) {
 			adf_dp_trace_cb_table[pRecord.
 					   code] (&pRecord, (uint16_t)i);
@@ -899,14 +782,14 @@ void adf_dp_trace_dump_all(uint32_t count)
 				break;
 			i += 1;
 
-			adf_os_spin_lock_bh(&l_dp_trace_lock);
+			spin_lock_bh(&l_dp_trace_lock);
 			if (MAX_ADF_DP_TRACE_RECORDS == i)
 				i = 0;
 
 			pRecord = g_adf_dp_trace_tbl[i];
-			adf_os_spin_unlock_bh(&l_dp_trace_lock);
+			spin_unlock_bh(&l_dp_trace_lock);
 		}
 	} else {
-		adf_os_spin_unlock_bh(&l_dp_trace_lock);
+		spin_unlock_bh(&l_dp_trace_lock);
 	}
 }
