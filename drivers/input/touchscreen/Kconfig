@@ -907,6 +907,13 @@ config TOUCHSCREEN_PCAP
 	  To compile this driver as a module, choose M here: the
 	  module will be called pcap_ts.
 
+config TOUCHSCREEN_FTS_FALKON
+	tristate "STMicroelectronics FTS touchscreen for HP Elite x3"
+	depends on I2C && OF_GPIO && REGULATOR
+	help
+	  Enable support for the FTS 36:70 touchscreen controller in the
+	  HP Elite x3 (FALKON).
+
 config TOUCHSCREEN_ST1232
 	tristate "Sitronix ST1232 touchscreen controllers"
 	depends on I2C
