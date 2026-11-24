@@ -99,3 +99,30 @@ all.config
 
 # fetched Android config fragments
 android/configs/android-*.cfg
+
+# Local Butler build output and firmware inputs
+/out/
+/builds/
+/dumps/
+/logs/
+/*.img
+/*.raw
+/*.vhd
+/*.vhdx
+/*.zip
+/*.7z
+/*.log
+/logcat*.txt
+/dmesg*.txt
+/adbkey
+/adbkey.pub
+/adb_keys
+/id_rsa
+/id_rsa.pub
+/id_ed25519
+/id_ed25519.pub
+/*.pem
+/*.pk8
+/*.p12
+/*.jks
+/*.keystore
