@@ -200,6 +200,10 @@ void a5xx_preemption_trigger(struct adreno_device *adreno_dev)
 	unsigned int contextidr;
 	unsigned long flags;
 
+	/* IRQ callbacks also reach here when preemption is disabled. */
+	if (!adreno_is_preemption_enabled(adreno_dev))
+		return;
+
 	/* Put ourselves into a possible trigger state */
 	if (!adreno_move_preempt_state(adreno_dev,
 		ADRENO_PREEMPT_NONE, ADRENO_PREEMPT_START))
