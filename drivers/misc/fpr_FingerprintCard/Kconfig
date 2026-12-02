@@ -1,0 +1,8 @@
+config FPC1020_PLATFORM_TEE
+	bool "FPC1020 TEE platform support"
+	depends on OF && GPIOLIB
+	help
+	  Enable the platform resource driver for FPC1020-compatible
+	  fingerprint sensors used with a Trusted Execution Environment.
+	  Sensor commands remain in the secure-world application; this driver
+	  controls regulators, reset, interrupts and wake-up handling.
