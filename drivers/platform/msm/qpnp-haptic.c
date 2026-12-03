@@ -1426,6 +1426,48 @@ static ssize_t qpnp_hap_vmax_mv_store(struct device *dev,
 	return strnlen(buf, count);
 }
 
+static ssize_t qpnp_hap_wave_shape_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct timed_output_dev *timed_dev = dev_get_drvdata(dev);
+	struct qpnp_hap *hap = container_of(timed_dev, struct qpnp_hap,
+					 timed_dev);
+
+	return snprintf(buf, PAGE_SIZE, "%s\n",
+			hap->wave_shape == QPNP_HAP_WAV_SINE ? "sine" : "square");
+}
+
+static ssize_t qpnp_hap_wave_shape_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	struct timed_output_dev *timed_dev = dev_get_drvdata(dev);
+	struct qpnp_hap *hap = container_of(timed_dev, struct qpnp_hap,
+					 timed_dev);
+	u8 reg = 0;
+	int shape, rc;
+
+	if (sysfs_streq(buf, "sine"))
+		shape = QPNP_HAP_WAV_SINE;
+	else if (sysfs_streq(buf, "square"))
+		shape = QPNP_HAP_WAV_SQUARE;
+	else
+		return -EINVAL;
+
+	mutex_lock(&hap->lock);
+	rc = qpnp_hap_read_reg(hap, &reg, QPNP_HAP_WAV_SHAPE_REG(hap->base));
+	if (!rc) {
+		reg &= QPNP_HAP_WAV_SHAPE_MASK;
+		reg |= shape;
+		rc = qpnp_hap_write_reg(hap, &reg,
+				QPNP_HAP_WAV_SHAPE_REG(hap->base));
+		if (!rc)
+			hap->wave_shape = shape;
+	}
+	mutex_unlock(&hap->lock);
+
+	return rc ? rc : count;
+}
+
 static ssize_t qpnp_hap_min_show(struct device *dev,
 					struct device_attribute *attr,
 					char *buf)
@@ -1518,6 +1560,9 @@ static struct device_attribute qpnp_hap_attrs[] = {
 	__ATTR(vtg_default, S_IRUGO,
 			qpnp_hap_default_show,
 			NULL),
+	__ATTR(wave_shape, (S_IRUGO | S_IWUSR | S_IWGRP),
+			qpnp_hap_wave_shape_show,
+			qpnp_hap_wave_shape_store),
 };
 
 static int calculate_lra_code(struct qpnp_hap *hap)
